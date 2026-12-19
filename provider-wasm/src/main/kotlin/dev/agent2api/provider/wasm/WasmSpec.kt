@@ -74,6 +74,11 @@ val HOST_CAPABILITIES: Set<String> = setOf(
     "tasks.v1",
     "images.v1",
     "protocol.convert.v1",
+    // 兼容占位：安卓端没有桌面客户端的本机凭据/原生辅助流程，但声明这些能力可以让插件加载，
+    // 只在真正调用「导入本机登录态」这类路径时返回明确的不支持错误（见 WasmPluginHost）。
+    "native.helpers.v1",
+    "desktop.credentials.v1",
+    "desktop.launch.v1",
 )
 
 /** `init` 回包里的宿主契约（与上游 `wasm/mod.rs::contract()` 同名同构，只保留插件会读的字段）。 */

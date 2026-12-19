@@ -228,7 +228,20 @@ class WasmPluginSession(
                 JsonNull
             }
             "native.call" -> throw PluginCallException(
-                WireError("Android 端暂不支持原生辅助能力：${p.string("helper").orEmpty()}", code = "unsupported")
+                WireError(
+                    "安卓端没有桌面客户端的本机辅助流程：${p.string("helper").orEmpty()}，" +
+                        "请在登录对话框改用令牌/网页登录，或用账号页的 OpenAI 兼容配置接入",
+                    code = "native_helper_unavailable",
+                ),
+            )
+            "desktop.credentials.read" -> throw PluginCallException(
+                WireError(
+                    "安卓端无法读取桌面客户端的本机登录态，请粘贴令牌或改用网页登录",
+                    code = "native_helper_unavailable",
+                ),
+            )
+            "desktop.launch.context", "desktop.launch.read" -> throw PluginCallException(
+                WireError("安卓端不支持拉起桌面客户端，请改用令牌或网页登录", code = "native_helper_unavailable"),
             )
             else -> throw PluginCallException(WireError("宿主不支持该能力：$method", code = "unsupported"))
         }
