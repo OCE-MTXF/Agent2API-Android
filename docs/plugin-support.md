@@ -58,3 +58,14 @@
 
 1. `login.sms.v1` / `login.captcha.*`：短信与人机验证（交互式表单已由 `login.interaction.v1` 覆盖）。
 2. `http.managed-task.v1` / `http.codearts-session.v1` / `crypto.*`：提供商专属接口。
+## 为什么其余 27 家不能直接加载
+
+按 manifest 的 `requires` 统计缺失能力出现次数（34 份 spec）：
+
+- `native.helpers.v1`：20 家 —— 需要主程序用 Rust 实现提供商私有接口（例如 `http.catpaw-turn.v1` 的会话轮换），属于桌面端逻辑，安卓侧没有对应实现。
+- `desktop.credentials.v1`：16 家 —— 读取桌面客户端本地凭证库。
+- `login.managed.v1` / `login.loopback.v1`：各 4 家 —— 桌面受托浏览器登录与本机回调服务。
+- `login.sms.v1`：4 家 —— 桌面代发的短信验证码通道。
+- 其余 `desktop.launch.v1` / `verification.*` / `crypto.*` / `http.*-turn.v1` 为单家专属。
+
+这些能力不是「宿主协议」而是「宿主替插件执行提供商私有流程」，桌面端用 Rust 一家家实现；安卓目前只提供通用协议宿主。因此纯聊天路径能覆盖 7 家，其余需要逐家移植主程序逻辑，或者在「账号」页用 OpenAI 兼容配置接入同类上游。
