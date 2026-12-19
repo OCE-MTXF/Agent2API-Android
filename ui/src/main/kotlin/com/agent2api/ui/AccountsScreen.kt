@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.agent2api.core.AccountRecord
 import com.agent2api.provider.ProviderConfig
 import com.agent2api.provider.openai.OpenAiCompatProvider
+import com.agent2api.service.AccountProbe
 import com.agent2api.service.ExtraHeaders
 import com.agent2api.service.GatewayRuntime
 import com.agent2api.service.plugin.PluginLoginCoordinator
@@ -133,6 +134,7 @@ fun AccountsScreen() {
                     }
                 },
                 onEdit = { editing = account },
+                onProbe = { AccountProbe.run(storage, account) },
                 onDelete = {
                     scope.launch {
                         storage.deleteAccount(account.id)
@@ -348,17 +350,41 @@ private fun AccountRow(
     account: AccountRecord,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
+    onProbe: suspend () -> com.agent2api.provider.ValidationResult,
     onDelete: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var probing by remember { mutableStateOf(false) }
+    var probe by remember { mutableStateOf<com.agent2api.provider.ValidationResult?>(null) }
     SectionCard(
         title = account.name,
         subtitle = "${account.provider} · 优先级 ${account.priority} · Key ${shortenKey(account.credentials.apiKeyValue())}",
         trailing = { Badge(if (account.enabled) "启用" else "停用", positive = account.enabled) },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Switch(checked = account.enabled, onCheckedChange = onToggle)
-            OutlinedButton(onClick = onEdit) { Text("编辑") }
-            TextButton(onClick = onDelete) { Text("删除") }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(checked = account.enabled, onCheckedChange = onToggle)
+                OutlinedButton(onClick = onEdit) { Text("编辑") }
+                OutlinedButton(
+                    enabled = !probing,
+                    onClick = {
+                        probing = true
+                        scope.launch {
+                            probe = runCatching { onProbe() }
+                                .getOrElse { com.agent2api.provider.ValidationResult(false, "测试失败：${it.message}") }
+                            probing = false
+                        }
+                    },
+                ) { Text(if (probing) "测试中…" else "测试") }
+                TextButton(onClick = onDelete) { Text("删除") }
+            }
+            probe?.let { result ->
+                Text(
+                    text = (if (result.ok) "✓ " else "✗ ") + (result.message ?: if (result.ok) "可用" else "不可用"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (result.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }
