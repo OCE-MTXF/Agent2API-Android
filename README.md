@@ -95,6 +95,8 @@ Gradle 8.11.1、AGP 8.7.3、Kotlin 2.1.0 均已通过编译与打包验证。
   （`output_text` / `output`）或完整 SSE 事件序列（`response.created` → `output_text.delta` → `completed`），
   并支持 `/v1/responses/count_tokens`。不支持的字段（`previous_response_id`、`store` 等）按无状态处理。
 - **统计口径**：本地 Room 记录请求量 / 成功率 / token 汇总，云端上报只发每日聚合，不发请求明细。
+- **报表导出**：首页「报表导出」把最近 1000 条请求明细 + 近 30 天汇总写成 CSV，存到应用外部目录
+  `exports/` 并经系统分享面板打开（`FileProvider`，无需存储权限）。
 - **进程内运行**：网关与界面同进程；系统回收后依赖 START_STICKY 与开机自启恢复，不做独立子进程。
 - **设备侧验证范围**：已在 Android 模拟器（Android 9，雷电）上跑通安装、密钥/账号创建、前台服务启动，
   以及 `adb forward` 后的 `/health`、匿名 `/v1/models`、带 Key 的鉴权通过路径与无 Key 的 401；

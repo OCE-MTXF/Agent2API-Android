@@ -1,7 +1,9 @@
-﻿package com.agent2api.ui
+package com.agent2api.ui
 
 import android.content.Context
+import android.content.Intent
 import android.net.wifi.WifiManager
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -31,8 +34,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agent2api.data.store.RequestDailyEntity
 import com.agent2api.data.store.RequestLogEntity
+import com.agent2api.data.store.GatewayStorage
 import com.agent2api.service.GatewayForegroundService
 import com.agent2api.service.GatewayStatus
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
 
 @Composable
 fun DashboardScreen() {
@@ -44,6 +53,8 @@ fun DashboardScreen() {
     var days by remember { mutableStateOf<List<RequestDailyEntity>>(emptyList()) }
     var modelRows by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
     var providerRows by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
+    var exportResult by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     var version by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(version, status.running) {
@@ -144,6 +155,23 @@ fun DashboardScreen() {
             }
         }
 
+        SectionCard(
+            title = "报表导出",
+            subtitle = exportResult ?: "请求明细（最近 1000 条）+ 近 30 天汇总，导出为 CSV",
+        ) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        exportResult = runCatching { exportReports(context, storage) }
+                            .fold(
+                                onSuccess = { path -> "已导出：$path" },
+                                onFailure = { error -> "导出失败：${error.message ?: error::class.simpleName}" },
+                            )
+                    }
+                },
+            ) { Text("导出 CSV") }
+        }
+
         SectionCard(title = "最近请求", subtitle = if (recent.isEmpty()) "还没有请求记录" else "最新 ${recent.size} 条") {
             recent.forEach { log ->
                 Row(Modifier.fillMaxWidth()) {
@@ -176,6 +204,61 @@ fun displayHost(host: String): String = if (host == "0.0.0.0") "0.0.0.0" else ho
 
 /** `2025-12-19` → `12-19`，图表横轴用短标签。 */
 fun dayLabel(day: String): String = if (day.length >= 10) day.substring(5) else day
+
+/** 导出请求明细与日汇总为 CSV，写到应用外部目录并用系统分享面板打开。 */
+suspend fun exportReports(context: Context, storage: GatewayStorage): String {
+    val dir = context.getExternalFilesDir("exports") ?: error("无法创建导出目录")
+    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+    val file = File(dir, "agent2api-report-$stamp.csv")
+    val logs = storage.recentLogs(1000)
+    val days = storage.dailyStats(30)
+    file.bufferedWriter().use { writer ->
+        writer.appendLine("时间,协议,模型,上游,账号,流式,成功,状态,输入tokens,输出tokens,总tokens,耗时ms,错误")
+        logs.forEach { log ->
+            writer.appendLine(
+                listOf(
+                    csvIso(log.tsMs),
+                    csvCell(log.protocol),
+                    csvCell(log.model),
+                    csvCell(log.provider),
+                    log.accountId.toString(),
+                    log.stream.toString(),
+                    log.success.toString(),
+                    log.status.toString(),
+                    log.promptTokens.toString(),
+                    log.completionTokens.toString(),
+                    log.totalTokens.toString(),
+                    log.durationMs.toString(),
+                    csvCell(log.errorMessage ?: ""),
+                ).joinToString(","),
+            )
+        }
+        writer.appendLine()
+        writer.appendLine("汇总日期,请求数,成功,输入tokens,输出tokens,总tokens")
+        days.forEach { day ->
+            writer.appendLine(
+                listOf(day.day, day.requests, day.success, day.promptTokens, day.completionTokens, day.totalTokens)
+                    .joinToString(","),
+            )
+        }
+    }
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+    val share = Intent(Intent.ACTION_SEND).apply {
+        type = "text/csv"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(
+        Intent.createChooser(share, "导出报表").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+    return file.absolutePath
+}
+
+private fun csvIso(tsMs: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(tsMs))
+
+private fun csvCell(value: String): String =
+    if (value.any { it == ',' || it == '"' || it == '\n' }) "\"" + value.replace("\"", "\"\"") + "\"" else value
 
 fun baseUrl(host: String, port: Int, suffix: String): String {
     val effective = if (host == "0.0.0.0") "127.0.0.1" else host
