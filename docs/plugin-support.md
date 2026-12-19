@@ -1,4 +1,4 @@
-﻿# WASM 提供商插件在安卓端的支持矩阵
+# WASM 提供商插件在安卓端的支持矩阵
 
 安卓版与桌面端共用同一套提供商 WASM 插件（`agent2api-wasm-<id>`，ABI 版本 1）。宿主的 manifest 能力（`requires`）决定插件能否启动；缺失能力会在插件页红色列出并禁止自检。
 
@@ -105,5 +105,4 @@
 
 ## 插件安装入口
 
-插件页提供三条路径：粘贴 zip 地址、选择本地 zip、以及「官方发布」——它会读取 [`Agent2Builder/agent2api-providers-releases`](https://github.com/Agent2Builder/agent2api-providers-releases) 的最近发布，把 `agent2api-wasm-<providerId>-<version>-wasm32-unknown-unknown.zip` 解析成每个提供商可下载的最新版本；点「下载」复用 `PluginManager.installFromUrl`，与手动粘贴地址完全同一条链路。解析与「每个 provider 取最新」的逻辑在 `PluginReleaseCatalog`，有单测覆盖。
-
+插件页提供四条路径：粘贴 zip 地址、选择本地 zip、「官方发布」和「检查更新」。后两者读取 [`Agent2Builder/agent2api-providers-releases`](https://github.com/Agent2Builder/agent2api-providers-releases) 的最近发布，把 `agent2api-wasm-<providerId>-<version>-wasm32-unknown-unknown.zip` 解析成每个提供商可下载的最新版本；点「下载」复用 `PluginManager.installFromUrl`，与手动粘贴地址完全同一条链路。「检查更新」把已安装插件的清单版本与发布版本按语义化版本比较，可更新的插件卡片上会出现「更新 vX」按钮，更新同样是重新安装同一个包（覆盖 `files/plugins/<packId>` 并重新加载）。解析、取最新与版本比较的逻辑在 `PluginReleaseCatalog`（`isNewer`），有单测覆盖。

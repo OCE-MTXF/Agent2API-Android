@@ -57,6 +57,8 @@ fun PluginsScreen() {
     var catalogBusy by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf<String?>(null) }
     var catalog by remember { mutableStateOf<List<PluginReleaseCatalog.WasmAsset>>(emptyList()) }
+    var updates by remember { mutableStateOf<Map<String, PluginReleaseCatalog.WasmAsset>>(emptyMap()) }
+    var updateBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(version) { manager.scan() }
 
@@ -135,6 +137,26 @@ fun PluginsScreen() {
                             }
                         },
                     ) { Text(if (catalogBusy) "读取中…" else "官方发布") }
+                    OutlinedButton(
+                        enabled = !busy && !updateBusy && packs.isNotEmpty(),
+                        onClick = {
+                            updateBusy = true
+                            scope.launch {
+                                val found = runCatching { withContext(Dispatchers.IO) { PluginReleaseCatalog.fetch() } }
+                                    .getOrElse { emptyList() }
+                                val latest = PluginReleaseCatalog.latestPerProvider(found)
+                                val map = mutableMapOf<String, PluginReleaseCatalog.WasmAsset>()
+                                packs.forEach { (packId, group) ->
+                                    val providerId = packId.removePrefix("agent2api-wasm-")
+                                    val asset = latest[providerId] ?: return@forEach
+                                    if (PluginReleaseCatalog.isNewer(group.first().packVersion, asset.version)) map[packId] = asset
+                                }
+                                updates = map
+                                message = if (found.isEmpty()) "读取发布目录失败，请检查网络" else if (map.isEmpty()) "已是最新版本" else "有 ${map.size} 个插件可更新"
+                                updateBusy = false
+                            }
+                        },
+                    ) { Text(if (updateBusy) "检查中…" else "检查更新") }
                 }
                 message?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -160,12 +182,32 @@ fun PluginsScreen() {
                 title = group.first().packName,
                 subtitle = "$packId · ${group.size} 个提供商",
                 trailing = {
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            manager.removePack(packId)
-                            version += 1
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        updates[packId]?.let { asset ->
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    busy = true
+                                    message = null
+                                    try {
+                                        manager.installFromUrl(asset.url)
+                                        updates = updates - packId
+                                        message = "已更新到 v${asset.version}"
+                                        version += 1
+                                    } catch (error: Exception) {
+                                        message = "更新失败：${error.message ?: error.javaClass.simpleName}"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }) { Text("更新 v${asset.version}") }
                         }
-                    }) { Text("删除") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                manager.removePack(packId)
+                                version += 1
+                            }
+                        }) { Text("删除") }
+                    }
                 },
             ) {
                 group.forEach { provider ->

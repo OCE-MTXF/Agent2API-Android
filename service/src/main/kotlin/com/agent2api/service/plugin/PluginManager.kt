@@ -41,6 +41,8 @@ class PluginManager(
         val label: String,
         val packId: String,
         val packName: String,
+        /** 插件清单里的版本号，用于与官方发布比对是否可更新。 */
+        val packVersion: String = "",
         val iconFile: File?,
         val defaultEnabled: Boolean,
         /** 插件声明了但安卓宿主未实现的主程序能力；非空时该提供商不可用。 */
@@ -109,6 +111,7 @@ class PluginManager(
                     label = provider.label,
                     packId = manifest.id,
                     packName = manifest.name,
+                    packVersion = manifest.version,
                     iconFile = manifest.iconDir?.let { iconDir -> File(dir, iconDir) },
                     defaultEnabled = provider.defaultEnabled,
                     missingCapabilities = missing,

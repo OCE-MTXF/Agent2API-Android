@@ -65,14 +65,17 @@ object PluginReleaseCatalog {
                 found += WasmAsset(parsed.first, parsed.second.ifBlank { tag }, name, url)
             }
         }
-        return found.sortedByDescending { it.version }
+        return found
     }
 
-    /** 每个 provider 取版本最高（字符串比较足够：发布方用语义化数字版本）的一个包。 */
+    /** 每个 provider 取版本最高的一个包（按 [isNewer] 的语义化比较）。 */
     fun latestPerProvider(assets: List<WasmAsset>): LinkedHashMap<String, WasmAsset> {
         val result = LinkedHashMap<String, WasmAsset>()
-        assets.sortedByDescending { it.version }.forEach { asset ->
-            result.putIfAbsent(asset.providerId, asset)
+        assets.forEach { asset ->
+            val current = result[asset.providerId]
+            if (current == null || isNewer(current.version, asset.version)) {
+                result[asset.providerId] = asset
+            }
         }
         return result
     }
@@ -85,6 +88,20 @@ object PluginReleaseCatalog {
     fun splitAssetName(name: String): Pair<String, String>? {
         val match = ASSET.matchEntire(name) ?: return null
         return match.groupValues[1] to match.groupValues[2]
+    }
+
+    /** 判断 `candidate` 是否比 `current` 新；数字段逐段比较，非数字段按字符串比较兜底。 */
+    fun isNewer(current: String, candidate: String): Boolean {
+        if (current == candidate) return false
+        val left = current.split('.').filter { it.isNotBlank() }
+        val right = candidate.split('.').filter { it.isNotBlank() }
+        left.zip(right).forEach { (a, b) ->
+            val x = a.toIntOrNull()
+            val y = b.toIntOrNull()
+            val order = if (x != null && y != null) x.compareTo(y) else a.compareTo(b)
+            if (order != 0) return order < 0
+        }
+        return left.size < right.size
     }
 
     private val ASSET =

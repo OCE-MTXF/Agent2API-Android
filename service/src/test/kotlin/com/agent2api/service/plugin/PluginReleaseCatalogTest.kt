@@ -49,4 +49,13 @@ class PluginReleaseCatalogTest {
         assertEquals("https://example.test/trae-0.1.4.zip", latest["trae"]?.url)
         assertEquals("0.2.0", latest["catpaw"]?.version)
     }
+
+    @Test
+    fun comparesSemanticVersions() {
+        org.junit.Assert.assertTrue(PluginReleaseCatalog.isNewer("0.1.3", "0.1.4"))
+        org.junit.Assert.assertTrue(PluginReleaseCatalog.isNewer("0.1.9", "0.1.10"))
+        org.junit.Assert.assertTrue(PluginReleaseCatalog.isNewer("1.0", "1.0.1"))
+        org.junit.Assert.assertFalse(PluginReleaseCatalog.isNewer("0.1.4", "0.1.4"))
+        org.junit.Assert.assertFalse(PluginReleaseCatalog.isNewer("1.2.0", "1.1.9"))
+    }
 }
