@@ -147,6 +147,7 @@ fun AccountsScreen() {
             account = null,
             providers = providerIds,
             pluginProviders = remember(pluginProviders) { pluginProviders.map { it.id }.toSet() },
+            pluginLoginOrigins = remember(pluginProviders) { pluginProviders.associate { it.id to it.managedLoginOrigins } },
             pluginLogin = PluginLoginCoordinator(GatewayRuntime.plugins(), storage),
             pluginSmsProviders = smsProviders,
             onSmsAccount = { pid, account ->
@@ -180,6 +181,7 @@ fun AccountsScreen() {
             account = account,
             providers = providerIds,
             pluginProviders = emptySet(),
+            pluginLoginOrigins = emptyMap(),
             pluginLogin = null,
             pluginSmsProviders = emptySet(),
             onSmsAccount = { _, _ -> },
@@ -341,6 +343,7 @@ private fun AccountDialog(
     account: AccountRecord?,
     providers: List<String>,
     pluginProviders: Set<String>,
+    pluginLoginOrigins: Map<String, List<String>>,
     pluginLogin: PluginLoginCoordinator?,
     pluginSmsProviders: Set<String>,
     onSmsAccount: suspend (provider: String, account: JsonObject) -> Unit,
@@ -448,7 +451,7 @@ private fun AccountDialog(
                             pluginError = null
                             scope.launch {
                                 try {
-                                    val session = pluginLogin.beginInteractive(provider)
+                val session = pluginLogin.beginInteractive(provider, origins = pluginLoginOrigins[provider].orEmpty())
                                     if (session.description != null) {
                                         pluginSession = session
                                     } else if (session.started.url.isNotBlank()) {

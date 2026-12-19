@@ -18,16 +18,23 @@ data class WasmSpec(
     val requires: List<String>,
     val origins: List<String>,
     val helpers: List<String>,
+    /** `managed_login.authorization_origins`：托管登录允许的授权来源，宿主在 `login.context` 里回给插件。 */
+    val managedLoginOrigins: List<String> = emptyList(),
 ) {
     companion object {
         val EMPTY = WasmSpec(abi = 1, requires = emptyList(), origins = emptyList(), helpers = emptyList())
 
-        fun parse(json: JsonObject): WasmSpec = WasmSpec(
-            abi = (json["abi"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 1,
-            requires = (json["requires"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-            origins = (json["origins"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-            helpers = (json["helpers"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-        )
+        fun parse(json: JsonObject): WasmSpec {
+            val managed = json["managed_login"] as? JsonObject
+            return WasmSpec(
+                abi = (json["abi"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 1,
+                requires = (json["requires"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
+                origins = (json["origins"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
+                helpers = (json["helpers"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
+                managedLoginOrigins = (managed?.get("authorization_origins") as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
+            )
+        }
 
         fun parseOrNull(text: String?): WasmSpec? {
             if (text.isNullOrBlank()) return null
@@ -77,8 +84,6 @@ val HOST_CAPABILITIES: Set<String> = setOf(
     // 短信验证码登录：宿主把 login.sms.send/verify 转给插件 admin.action，
     // 手机号校验、冷却与 ticket 由插件自己负责（实验性，见 PluginSmsLogin）。
     "login.sms.v1",
-    "login.managed.v1",
-    "login.loopback.v1",
     // 兼容占位：安卓端没有桌面客户端的本机凭据/原生辅助流程，但声明这些能力可以让插件加载，
     // 只在真正调用「导入本机登录态」这类路径时返回明确的不支持错误（见 WasmPluginHost）。
     "native.helpers.v1",

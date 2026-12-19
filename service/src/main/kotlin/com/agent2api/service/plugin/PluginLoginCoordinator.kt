@@ -46,8 +46,12 @@ class PluginLoginCoordinator(
      *
      * [openUrl] 由界面提供：用系统浏览器/Custom Tab 打开授权地址。
      */
-    suspend fun begin(providerId: String, openUrl: (String) -> Unit): Long? {
-        val started = flow.start(providerId)
+    suspend fun begin(
+        providerId: String,
+        origins: List<String> = emptyList(),
+        openUrl: (String) -> Unit,
+    ): Long? {
+        val started = flow.start(providerId, origins = origins)
         lastFlow = providerId to started.flow
         if (started.url.isNotBlank()) {
             runCatching { openUrl(started.url) }
@@ -69,8 +73,8 @@ class PluginLoginCoordinator(
      *
      * 插件没有交互步骤时 [Interaction.description] 为 `null`，界面应打开 [Interaction.started] 的授权地址后调用 [await]。
      */
-    suspend fun beginInteractive(providerId: String): Interaction {
-        val started = flow.start(providerId)
+    suspend fun beginInteractive(providerId: String, origins: List<String> = emptyList()): Interaction {
+        val started = flow.start(providerId, origins = origins)
         lastFlow = providerId to started.flow
         return Interaction(providerId, started.flow, flow.describe(providerId, started.flow), started)
     }

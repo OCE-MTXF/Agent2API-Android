@@ -77,7 +77,8 @@ Gradle 8.11.1、AGP 8.7.3、Kotlin 2.1.0 均已通过编译与打包验证。
   导入 zip、下载官方发布包、自检，并把插件声明的 provider 自动注册为账号页可选的提供商。
 声明 `login.interaction.v1` 的插件还可在账号对话框里用「插件登录」完成网页授权或声明式表单登录；
 声明 `login.sms.v1` 的插件（`autoclaw`、`loomy`）额外支持「短信验证码登录（实验）」；
-声明 `login.managed.v1` / `login.loopback.v1` 的插件（`trae`）走插件自带授权码流程 + 本机回环回调。
+声明 `login.managed.v1` / `login.loopback.v1` 的插件（`trae`、`kiro` 等）需要这家 Provider 自己的原生换码 helper
+（如 `login.trae.context.prepare` / `login.trae.exchange`），安卓端没有这批主程序私有实现，因此按缺口标注。
   宿主的 manifest 能力清单与缺口矩阵见 [docs/plugin-support.md](docs/plugin-support.md)。
 - **原生替代路径仍然保留**：「账号」页仍可建任意 OpenAI 兼容上游配置（`OpenAiCompatProvider`），
   模型映射绑定到具体配置；没有可用 WASM 插件的提供商可走这条路径。

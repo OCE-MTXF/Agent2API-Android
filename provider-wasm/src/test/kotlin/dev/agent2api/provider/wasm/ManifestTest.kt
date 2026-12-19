@@ -43,11 +43,19 @@ class ManifestTest {
         val shim = WasmSpec(1, listOf("native.helpers.v1", "desktop.credentials.v1", "desktop.launch.v1"), emptyList(), emptyList())
         assertTrue(shim.missingCapabilities().isEmpty())
 
-        val unsupported = WasmSpec(1, listOf("desktop.credentials.v1", "login.captcha.geetest.v1"), emptyList(), emptyList())
-        assertEquals(listOf("login.captcha.geetest.v1"), unsupported.missingCapabilities())
+        val unsupported = WasmSpec(
+            1,
+            listOf("desktop.credentials.v1", "login.captcha.geetest.v1", "login.managed.v1", "login.loopback.v1"),
+            emptyList(),
+            emptyList(),
+        )
+        assertEquals(
+            listOf("login.captcha.geetest.v1", "login.managed.v1", "login.loopback.v1"),
+            unsupported.missingCapabilities(),
+        )
 
         val managed = WasmSpec(1, listOf("login.managed.v1", "login.loopback.v1"), emptyList(), emptyList())
-        assertTrue(managed.missingCapabilities().isEmpty())
+        assertEquals(listOf("login.managed.v1", "login.loopback.v1"), managed.missingCapabilities())
     }
 
     @Test

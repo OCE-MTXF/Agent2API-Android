@@ -58,12 +58,34 @@ class PluginLoginFlow(private val invoker: PluginInvoker) {
      *
      * [options] 会原样并入 `login.start` 参数，通常含 `methodIndex`、`localOnly` 等。
      */
-    suspend fun start(providerId: String, options: JsonObject = JsonObject(emptyMap())): Start {
+    suspend fun start(
+        providerId: String,
+        options: JsonObject = JsonObject(emptyMap()),
+        origins: List<String> = emptyList(),
+    ): Start {
         val flow = "login-" + UUID.randomUUID().toString().replace("-", "")
         _state.value = Snapshot("starting")
+        val interaction = UUID.randomUUID().toString().replace("-", "")
+        val methodIndex = options.pickLong("methodIndex") ?: 0L
+        // 托管登录（login.managed.v1）的插件会校验「来源来自宿主」：先把流程上下文交给
+        // PluginLoginHost，插件再通过 login.context 取回同一份 flow/interaction。
+        PluginLoginHost.begin(
+            PluginManagedLoginFlow(
+                provider = providerId,
+                flow = flow,
+                methodIndex = methodIndex,
+                interaction = interaction,
+                expiresAt = System.currentTimeMillis() + 10 * 60 * 1000,
+                authorizationOrigins = origins,
+            ),
+        )
         val params = buildJsonObject {
             put("provider", providerId)
             put("flow", flow)
+            put("account", "")
+            put("method", "browser")
+            put("interaction", interaction)
+            put("payload", options)
             options.forEach { (key, value) -> put(key, value) }
         }
         val reply = invoker.invoke(providerId, "login.start", params, 0L).asObject()
@@ -195,4 +217,6 @@ class PluginLoginFlow(private val invoker: PluginInvoker) {
     }
 
     private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
+
+    private fun JsonObject.pickLong(key: String): Long? = long(key)
 }

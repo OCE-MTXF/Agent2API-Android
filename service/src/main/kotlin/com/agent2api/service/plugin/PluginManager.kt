@@ -45,6 +45,10 @@ class PluginManager(
         val defaultEnabled: Boolean,
         /** 插件声明了但安卓宿主未实现的主程序能力；非空时该提供商不可用。 */
         val missingCapabilities: List<String> = emptyList(),
+        /** 插件在清单里声明的能力（含已由宿主支持的），供界面判断可用登录方式。 */
+        val capabilities: List<String> = emptyList(),
+        /** `wasm.json` 里 `managed_login.authorization_origins`，托管登录时回给插件做来源校验。 */
+        val managedLoginOrigins: List<String> = emptyList(),
     )
 
     /** 安装结果摘要（不含 wasm 细节，便于 UI 层直接展示）。 */
@@ -108,6 +112,8 @@ class PluginManager(
                     iconFile = manifest.iconDir?.let { iconDir -> File(dir, iconDir) },
                     defaultEnabled = provider.defaultEnabled,
                     missingCapabilities = missing,
+                    capabilities = pkg.spec.requires,
+                    managedLoginOrigins = pkg.spec.managedLoginOrigins,
                 )
             }
         }
