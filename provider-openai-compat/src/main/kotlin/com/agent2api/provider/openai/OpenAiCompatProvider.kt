@@ -111,6 +111,18 @@ class OpenAiCompatProvider(
                 policy = RequestPolicy(),
             )
         }
+        if (protocolOf(ctx.config) == ResponsesUpstream.PROTOCOL) {
+            val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+            headers["Content-Type"] = "application/json"
+            headers["Accept"] = if (req.stream) "text/event-stream" else "application/json"
+            return ChatRequestPlan(
+                url = ResponsesUpstream.endpoint(ctx.config.baseUrl ?: ctx.config.settingString("baseUrl")),
+                headers = headers,
+                body = ResponsesUpstream.requestBody(body),
+                responseKind = UpstreamResponseKind.CHAT,
+                policy = RequestPolicy(),
+            )
+        }
         val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
         headers["Content-Type"] = "application/json"
         headers["Accept"] = if (req.stream) "text/event-stream" else "application/json"
@@ -161,6 +173,29 @@ class OpenAiCompatProvider(
             if (!sawFinish) decoder.closing().forEach { emit(it) }
             return@flow
         }
+        if (protocolOf(ctx.config) == ResponsesUpstream.PROTOCOL) {
+            if (contentType.isNotBlank() && !contentType.contains("text/event-stream", ignoreCase = true)) {
+                val parsed = ResponsesUpstream.parseResponse(response.body.collectText())
+                parsed.reasoning?.takeIf { it.isNotEmpty() }?.let { emit(ProviderChunk.Reasoning(it)) }
+                parsed.content?.takeIf { it.isNotEmpty() }?.let { emit(ProviderChunk.Text(it)) }
+                parsed.toolCalls.forEach { call ->
+                    emit(ProviderChunk.ToolCallDelta(call.index, call.id, call.name, call.arguments))
+                }
+                parsed.usage?.let { emit(ProviderChunk.Usage(it.promptTokens, it.completionTokens, it.totalTokens)) }
+                emit(ProviderChunk.Finish(parsed.finishReason ?: "stop"))
+                return@flow
+            }
+            val decoder = ResponsesUpstream.StreamDecoder()
+            var sawFinish = false
+            response.body.toSseFrames().collect { frame ->
+                for (chunk in decoder.decode(frame.event, frame.data)) {
+                    if (chunk is ProviderChunk.Finish) sawFinish = true
+                    emit(chunk)
+                }
+            }
+            if (!sawFinish) emit(ProviderChunk.Finish("stop"))
+            return@flow
+        }
         if (contentType.isNotBlank() && !contentType.contains("text/event-stream", ignoreCase = true)) {
             // 上游忽略 stream 参数返回普通 JSON：按非流式响应拆成 chunk。
             val parsed = parseCompletionJson(response.body.collectText())
@@ -191,6 +226,7 @@ class OpenAiCompatProvider(
             throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
         }
         if (protocolOf(ctx.config) == AnthropicUpstream.PROTOCOL) return AnthropicUpstream.parseResponse(text)
+        if (protocolOf(ctx.config) == ResponsesUpstream.PROTOCOL) return ResponsesUpstream.parseResponse(text)
         return parseCompletionJson(text)
     }
 

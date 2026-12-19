@@ -343,6 +343,11 @@ private fun ProviderDialog(
                         onClick = { protocol = "anthropic" },
                         label = { Text("Anthropic 兼容") },
                     )
+                    FilterChip(
+                        selected = protocol == "responses",
+                        onClick = { protocol = "responses" },
+                        label = { Text("Responses 兼容") },
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("启用")
