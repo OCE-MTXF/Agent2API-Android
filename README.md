@@ -60,6 +60,8 @@ Gradle 8.11.1、AGP 8.7.3、Kotlin 2.1.0 均已通过编译与打包验证。
 2. 「账号」页先建**上游配置**（Id、显示名、Base URL、可选 Organization、可选「额外请求头」，默认一个
    `openai` 配置指向 `https://api.openai.com/v1`），再给每个上游加账号 API Key。第三方端点如果不是
    `Authorization: Bearer`，在「额外请求头」里按 `Name: value` 逐行写（如 `x-api-key: sk-…`），会原样附加到上游请求。
+   「上游协议」可选 *OpenAI 兼容*（默认，`/v1/chat/completions`）或 *Anthropic 兼容*（`/v1/messages`，
+   自动改写请求体并翻译 SSE / JSON 响应，Base URL 形如 `https://api.anthropic.com`）。
 3. 「模型」建对外模型名 → 上游模型名的映射，绑定到某个上游配置，并设置默认模型。
    转发时按绑定的配置取账号，账号间按优先级轮转，429/401 会按源端语义冷却或刷新重试。
 4. 「密钥」创建网关 API Key（只在创建时展示一次，可限模型名单与有效期）。

@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -206,7 +207,7 @@ fun AccountsScreen() {
         ProviderDialog(
             config = null,
             onDismiss = { addingProvider = false },
-            onSave = { providerId, displayName, baseUrl, organization, extraHeaders, enabled ->
+            onSave = { providerId, displayName, baseUrl, organization, extraHeaders, protocol, enabled ->
                 scope.launch {
                     storage.upsertProviderConfig(
                         ProviderConfig(
@@ -216,6 +217,7 @@ fun AccountsScreen() {
                             baseUrl = baseUrl.ifBlank { null },
                             settings = buildJsonObject {
                                 if (organization.isNotBlank()) put("organization", JsonPrimitive(organization))
+                                if (protocol != "openai") put("upstreamProtocol", JsonPrimitive(protocol))
                                 val headers = ExtraHeaders.parse(extraHeaders)
                                 if (headers.isNotEmpty()) put("extraHeaders", headers)
                             },
@@ -232,7 +234,7 @@ fun AccountsScreen() {
         ProviderDialog(
             config = config,
             onDismiss = { editingProvider = null },
-            onSave = { providerId, displayName, baseUrl, organization, extraHeaders, enabled ->
+            onSave = { providerId, displayName, baseUrl, organization, extraHeaders, protocol, enabled ->
                 scope.launch {
                     storage.upsertProviderConfig(
                         ProviderConfig(
@@ -242,6 +244,7 @@ fun AccountsScreen() {
                             baseUrl = baseUrl.ifBlank { null },
                             settings = buildJsonObject {
                                 if (organization.isNotBlank()) put("organization", JsonPrimitive(organization))
+                                if (protocol != "openai") put("upstreamProtocol", JsonPrimitive(protocol))
                                 val headers = ExtraHeaders.parse(extraHeaders)
                                 if (headers.isNotEmpty()) put("extraHeaders", headers)
                             },
@@ -272,6 +275,7 @@ private fun ProviderDialog(
         baseUrl: String,
         organization: String,
         extraHeaders: String,
+        protocol: String,
         enabled: Boolean,
     ) -> Unit,
 ) {
@@ -283,6 +287,7 @@ private fun ProviderDialog(
     var extraHeaders by remember {
         mutableStateOf(ExtraHeaders.format(config?.settings?.get("extraHeaders") as? JsonObject))
     }
+    var protocol by remember { mutableStateOf(config?.settingString("upstreamProtocol") ?: "openai") }
     var enabled by remember { mutableStateOf(config?.enabled ?: true) }
 
     AlertDialog(
@@ -327,6 +332,18 @@ private fun ProviderDialog(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = protocol == "openai",
+                        onClick = { protocol = "openai" },
+                        label = { Text("OpenAI 兼容") },
+                    )
+                    FilterChip(
+                        selected = protocol == "anthropic",
+                        onClick = { protocol = "anthropic" },
+                        label = { Text("Anthropic 兼容") },
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("启用")
                     Column(Modifier.weight(1f)) {}
@@ -337,7 +354,7 @@ private fun ProviderDialog(
         confirmButton = {
             TextButton(onClick = {
                 if (providerId.isNotBlank()) {
-                    onSave(providerId, displayName.trim(), baseUrl.trim(), organization.trim(), extraHeaders, enabled)
+                    onSave(providerId, displayName.trim(), baseUrl.trim(), organization.trim(), extraHeaders, protocol, enabled)
                 }
             }) { Text("保存") }
         },
