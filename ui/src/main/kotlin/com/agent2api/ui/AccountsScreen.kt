@@ -1,4 +1,4 @@
-﻿package com.agent2api.ui
+package com.agent2api.ui
 
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
@@ -70,11 +70,22 @@ fun AccountsScreen() {
     var adding by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<ProviderConfig?>(null) }
     var addingProvider by remember { mutableStateOf(false) }
+    var accountUsage by remember { mutableStateOf<Map<Long, ModelUsage>>(emptyMap()) }
 
     LaunchedEffect(version) {
         storage.refresh()
         accounts = storage.listAccounts().sortedWith(compareByDescending<AccountRecord> { it.priority })
         configs = storage.all()
+        accountUsage = storage.recentLogs(200)
+            .filter { it.accountId > 0 }
+            .groupBy { it.accountId }
+            .mapValues { (_, rows) ->
+                ModelUsage(
+                    requests = rows.size,
+                    successes = rows.count { it.success },
+                    tokens = rows.sumOf { it.totalTokens },
+                )
+            }
     }
 
     val pluginProviders by GatewayRuntime.plugins().providers.collectAsState()
@@ -128,6 +139,7 @@ fun AccountsScreen() {
         items(accounts, key = { it.id }) { account ->
             AccountRow(
                 account = account,
+                usage = accountUsage[account.id],
                 onToggle = { enabled ->
                     scope.launch {
                         storage.setAccountEnabled(account.id, enabled)
@@ -370,6 +382,7 @@ private fun ProviderDialog(
 @Composable
 private fun AccountRow(
     account: AccountRecord,
+    usage: ModelUsage?,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onProbe: suspend () -> com.agent2api.provider.ValidationResult,
@@ -384,6 +397,13 @@ private fun AccountRow(
         trailing = { Badge(if (account.enabled) "启用" else "停用", positive = account.enabled) },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (usage != null) {
+                Text(
+                    "近 200 条请求：${usage.requests} 次 · ${usage.tokens} tokens · 成功率 ${usage.successRate}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Switch(checked = account.enabled, onCheckedChange = onToggle)
                 OutlinedButton(onClick = onEdit) { Text("编辑") }
