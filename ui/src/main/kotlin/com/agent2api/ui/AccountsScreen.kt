@@ -147,6 +147,17 @@ fun AccountsScreen() {
                     }
                 },
                 onEdit = { editing = account },
+                onUsage = {
+                    PluginManagerInvoker(GatewayRuntime.plugins()).invoke(
+                        account.provider,
+                        "usage.query",
+                        kotlinx.serialization.json.buildJsonObject {
+                            put("provider", kotlinx.serialization.json.JsonPrimitive(account.provider))
+                            put("account", kotlinx.serialization.json.JsonPrimitive(account.id.toString()))
+                        },
+                        account.id,
+                    )
+                },
                 onProbe = { AccountProbe.run(storage, account, runCatching { GatewayRuntime.plugins() }.getOrNull()) },
                 onDelete = {
                     scope.launch {
@@ -385,12 +396,16 @@ private fun AccountRow(
     usage: ModelUsage?,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
+    onUsage: suspend () -> kotlinx.serialization.json.JsonElement,
     onProbe: suspend () -> com.agent2api.provider.ValidationResult,
     onDelete: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var probing by remember { mutableStateOf(false) }
     var probe by remember { mutableStateOf<com.agent2api.provider.ValidationResult?>(null) }
+    var quotaRows by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    var quotaStatus by remember { mutableStateOf<String?>(null) }
+    var loadingQuota by remember { mutableStateOf(false) }
     SectionCard(
         title = account.name,
         subtitle = "${account.provider} · 优先级 ${account.priority} · Key ${shortenKey(account.credentials.apiKeyValue())}",
@@ -419,7 +434,33 @@ private fun AccountRow(
                     },
                 ) { Text(if (probing) "测试中…" else "测试") }
                 TextButton(onClick = onDelete) { Text("删除") }
+                TextButton(
+                    enabled = !loadingQuota,
+                    onClick = {
+                        loadingQuota = true
+                        scope.launch {
+                            runCatching { onUsage() }
+                                .onSuccess { element ->
+                                    quotaRows = quotaOf(element)
+                                    quotaStatus = if (quotaRows.isNullOrEmpty()) "插件未返回额度字段" else null
+                                }
+                                .onFailure { error ->
+                                    quotaRows = null
+                                    quotaStatus = "额度查询失败：${error.message ?: error::class.simpleName}"
+                                }
+                            loadingQuota = false
+                        }
+                    },
+                ) { Text(if (loadingQuota) "查询中…" else "额度") }
             }
+            quotaStatus?.let { status ->
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (quotaRows == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            quotaRows?.forEach { (name, value) -> KeyValueRow(name, value) }
             probe?.let { result ->
                 Text(
                     text = (if (result.ok) "✓ " else "✗ ") + (result.message ?: if (result.ok) "可用" else "不可用"),
@@ -830,3 +871,19 @@ private fun PluginLoginStepDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
+
+private fun quotaOf(element: kotlinx.serialization.json.JsonElement): List<Pair<String, String>> {
+    val obj = element as? kotlinx.serialization.json.JsonObject ?: return emptyList()
+    return obj.entries.flatMap { (key, value) ->
+        when (value) {
+            is kotlinx.serialization.json.JsonObject ->
+                value.entries.map { (child, childValue) -> "$key.$child" to childValue.plainText() }
+            is kotlinx.serialization.json.JsonArray ->
+                listOf(key to value.joinToString(", ") { it.plainText() })
+            else -> listOf(key to value.plainText())
+        }
+    }
+}
+
+private fun kotlinx.serialization.json.JsonElement.plainText(): String =
+    (this as? kotlinx.serialization.json.JsonPrimitive)?.content ?: toString()
