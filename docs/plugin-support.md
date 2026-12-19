@@ -61,6 +61,16 @@
 1. `login.sms.v1` / `login.captcha.*`：短信与人机验证（交互式表单已由 `login.interaction.v1` 覆盖）。
 2. `http.managed-task.v1` / `http.codearts-session.v1` / `crypto.*`：提供商专属接口。
 
+## 插件登录怎么用
+
+「账号 → 添加账号」里选中插件提供的 Provider 后，点 **插件登录**：
+
+- 插件只给了授权地址（`login.forms.v1` 的网页授权）→ 用系统浏览器打开，宿主按插件给的间隔 `login.poll`，授权完成后自动落库。
+- 插件给了声明式步骤（`login.interaction.v1` 的 `fields`）→ 宿主直接渲染成表单（`type: password` 用密码框），提交走 `login.submit`；插件返回下一步会继续刷新表单，直到 `Done`/`Failed`。
+- 插件报错（缺少桌面能力、上游拒绝等）时原文显示在对话框中，不会被吞掉；也可以到「插件 → 详情 → 自检」看具体原因。
+
+凭据落库后，后续对话请求由插件自己读取 `credentials`，与内置 Provider 行为一致。
+
 ## 其余 16 家为什么仍不能加载
 
 按 manifest 的 `requires` 统计缺失能力出现次数（34 份 spec，占位能力计入宿主已声明）：

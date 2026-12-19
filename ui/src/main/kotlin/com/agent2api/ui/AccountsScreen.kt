@@ -34,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.agent2api.core.AccountRecord
 import com.agent2api.provider.ProviderConfig
@@ -41,6 +43,8 @@ import com.agent2api.provider.openai.OpenAiCompatProvider
 import com.agent2api.service.GatewayRuntime
 import com.agent2api.service.plugin.PluginLoginCoordinator
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -136,9 +140,7 @@ fun AccountsScreen() {
             account = null,
             providers = providerIds,
             pluginProviders = remember(pluginProviders) { pluginProviders.map { it.id }.toSet() },
-            onPluginLogin = { provider, openUrl ->
-                PluginLoginCoordinator(GatewayRuntime.plugins(), storage).begin(provider, openUrl)
-            },
+            pluginLogin = PluginLoginCoordinator(GatewayRuntime.plugins(), storage),
             onSaved = {
                 adding = false
                 version++
@@ -165,7 +167,7 @@ fun AccountsScreen() {
             account = account,
             providers = providerIds,
             pluginProviders = emptySet(),
-            onPluginLogin = { _, _ -> null },
+            pluginLogin = null,
             onSaved = { editing = null },
             onDismiss = { editing = null },
             onSave = { name, _, priority, apiKey, enabled ->
@@ -324,7 +326,7 @@ private fun AccountDialog(
     account: AccountRecord?,
     providers: List<String>,
     pluginProviders: Set<String>,
-    onPluginLogin: suspend (provider: String, openUrl: (String) -> Unit) -> Long?,
+    pluginLogin: PluginLoginCoordinator?,
     onSaved: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (name: String, provider: String, priority: Int, apiKey: String, enabled: Boolean) -> Unit,
@@ -337,6 +339,8 @@ private fun AccountDialog(
     var providerMenu by remember { mutableStateOf(false) }
     var pluginBusy by remember { mutableStateOf(false) }
     var pluginStatus by remember { mutableStateOf<String?>(null) }
+    var pluginError by remember { mutableStateOf<String?>(null) }
+    var pluginSession by remember { mutableStateOf<PluginLoginCoordinator.Interaction?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -403,9 +407,9 @@ private fun AccountDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (account == null && provider in pluginProviders) {
+                if (account == null && provider in pluginProviders && pluginLogin != null) {
                     Text(
-                        "该 Provider 由 WASM 插件提供，可用网页登录直接拿凭据（授权完成后自动轮询并保存）。",
+                        "该 Provider 由 WASM 插件提供：插件声明了网页授权或登录表单，宿主会按声明渲染，成功后自动保存账号。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -414,28 +418,50 @@ private fun AccountDialog(
                         onClick = {
                             pluginBusy = true
                             pluginStatus = "正在发起登录…"
+                            pluginError = null
                             scope.launch {
-                                val saved = onPluginLogin(provider) { url ->
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                                try {
+                                    val session = pluginLogin.beginInteractive(provider)
+                                    if (session.description != null) {
+                                        pluginSession = session
+                                    } else if (session.started.url.isNotBlank()) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(session.started.url)),
+                                            )
+                                        }
+                                        when (val step = pluginLogin.await(session)) {
+                                            is PluginLoginCoordinator.Step.Done -> {
+                                                pluginStatus = "登录成功，已保存账号"
+                                                onSaved()
+                                            }
+                                            is PluginLoginCoordinator.Step.Failed -> pluginError = step.message
+                                            else -> pluginStatus = "登录未完成（可能需要浏览器授权或验证码）"
+                                        }
+                                    } else {
+                                        pluginError = "插件没有返回登录步骤，可先在插件详情里点「自检」查看原因"
                                     }
-                                }
-                                pluginBusy = false
-                                if (saved != null) {
-                                    pluginStatus = "登录成功，已保存账号"
-                                    onSaved()
-                                } else {
-                                    pluginStatus = "登录未完成（可能需要浏览器授权或验证码）"
+                                } catch (error: Throwable) {
+                                    pluginError = error.message ?: "发起登录失败"
+                                } finally {
+                                    pluginBusy = false
                                 }
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("网页登录（插件）") }
+                    ) { Text(if (pluginBusy) "登录进行中…" else "插件登录") }
                     pluginStatus?.let {
                         Text(
                             it,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    pluginError?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
                         )
                     }
                 }
@@ -446,6 +472,110 @@ private fun AccountDialog(
                 val parsedPriority = priority.toIntOrNull() ?: 0
                 onSave(name.trim(), provider, parsedPriority, apiKey, enabled)
             }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+
+    pluginSession?.let { session ->
+        PluginLoginStepDialog(
+            session = session,
+            busy = pluginBusy,
+            error = pluginError,
+            onDismiss = {
+                pluginSession = null
+                scope.launch { pluginLogin?.cancel() }
+            },
+            onSubmit = { inputs ->
+                pluginBusy = true
+                pluginError = null
+                scope.launch {
+                    when (val step = pluginLogin?.submit(session, inputs)) {
+                        is PluginLoginCoordinator.Step.Done -> {
+                            pluginSession = null
+                            pluginStatus = "登录成功，已保存账号"
+                            onSaved()
+                        }
+                        is PluginLoginCoordinator.Step.Continue -> pluginSession = step.interaction
+                        is PluginLoginCoordinator.Step.Failed -> pluginError = step.message
+                        else -> pluginStatus = "等待插件返回下一步…"
+                    }
+                    pluginBusy = false
+                }
+            },
+        )
+    }
+}
+
+/** 插件声明的登录字段（`login.interaction.v1` 的 `fields`）。 */
+private data class PluginField(val name: String, val label: String, val secret: Boolean)
+
+private fun pluginFields(description: JsonElement?): List<PluginField> {
+    val array = ((description as? JsonObject)?.get("fields")) as? JsonArray ?: return emptyList()
+    return array.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val name = (obj["name"] ?: obj["key"])?.let { (it as? JsonPrimitive)?.content } ?: return@mapNotNull null
+        PluginField(
+            name = name,
+            label = (obj["label"] as? JsonPrimitive)?.content.orEmpty(),
+            secret = (obj["type"] as? JsonPrimitive)?.content in setOf("password", "secret"),
+        )
+    }
+}
+
+private fun pluginMessage(description: JsonElement?): String? {
+    val obj = description as? JsonObject ?: return null
+    return listOf("message", "text", "title", "hint", "instructions")
+        .firstNotNullOfOrNull { key -> (obj[key] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } }
+}
+
+@Composable
+private fun PluginLoginStepDialog(
+    session: PluginLoginCoordinator.Interaction,
+    busy: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onSubmit: (JsonObject) -> Unit,
+) {
+    val description = session.description
+    val fields = remember(description) { pluginFields(description) }
+    val message = remember(description) { pluginMessage(description) }
+    var values by remember(description) { mutableStateOf(fields.associate { it.name to "" }) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("插件登录") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                message?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                fields.forEach { field ->
+                    OutlinedTextField(
+                        value = values[field.name].orEmpty(),
+                        onValueChange = { values = values + (field.name to it) },
+                        label = { Text(field.label.ifBlank { field.name }) },
+                        singleLine = true,
+                        visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (fields.isEmpty() && message == null) {
+                    Text(
+                        "插件没有给出可填写的字段，提交后将按插件默认方式继续。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = {
+                onSubmit(buildJsonObject {
+                    values.forEach { (key, value) -> if (value.isNotBlank()) put(key, JsonPrimitive(value)) }
+                })
+            }) { Text(if (busy) "提交中…" else "提交") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

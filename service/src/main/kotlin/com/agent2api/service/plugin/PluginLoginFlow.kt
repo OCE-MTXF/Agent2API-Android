@@ -20,7 +20,12 @@ import java.util.UUID
  * 用户在浏览器完成授权 → 宿主按间隔 `login.poll` 取回 `Done/Continue/Failed`。
  * 插件自己持有 OAuth 状态（`state.*`），宿主只负责流程编排与展示。
  */
-class PluginLoginFlow(private val manager: PluginManager) {
+/** 插件方法调用的最小契约，便于在单元测试里用桩替换真实宿主。 */
+interface PluginInvoker {
+    suspend fun invoke(providerId: String, method: String, params: JsonElement, accountId: Long = 0L): JsonElement
+}
+
+class PluginLoginFlow(private val invoker: PluginInvoker) {
 
     /** `login.start` 的展示信息。 */
     data class Start(
@@ -61,7 +66,7 @@ class PluginLoginFlow(private val manager: PluginManager) {
             put("flow", flow)
             options.forEach { (key, value) -> put(key, value) }
         }
-        val reply = manager.invoke(providerId, "login.start", params, 0L).asObject()
+        val reply = invoker.invoke(providerId, "login.start", params, 0L).asObject()
             ?: throw IllegalStateException("插件没有返回登录流程")
         val started = Start(
             flow = reply.string("flow")?.takeIf { it.isNotBlank() } ?: flow,
@@ -73,9 +78,27 @@ class PluginLoginFlow(private val manager: PluginManager) {
         return started
     }
 
+    /**
+     * 取一次交互描述（`login.interaction.v1`）：插件返回表单/验证码/扫码等声明式步骤。
+     *
+     * 返回 `null` 表示插件没有交互步骤（例如纯网页授权）。
+     */
+    suspend fun describe(providerId: String, flow: String): JsonElement? {
+        val reply = runCatching {
+            invoker.invoke(providerId, "login.interaction", buildJsonObject {
+                put("provider", providerId)
+                put("flow", flow)
+            }, 0L)
+        }.getOrNull() ?: return null
+        val obj = reply as? JsonObject ?: return reply
+        val inner = obj.objectOrNull("interaction")
+        if (inner != null) return inner
+        return if (obj["fields"] != null || obj.string("step") != null) obj else null
+    }
+
     /** 查询一次当前进度。 */
     suspend fun poll(providerId: String, flow: String): Poll {
-        val reply = manager.invoke(providerId, "login.poll", buildJsonObject {
+        val reply = invoker.invoke(providerId, "login.poll", buildJsonObject {
             put("provider", providerId)
             put("flow", flow)
         }, 0L)
@@ -84,7 +107,7 @@ class PluginLoginFlow(private val manager: PluginManager) {
 
     /** 交互式登录（`login.interaction.v1`）：取当前交互描述（表单/验证码/扫码）。 */
     suspend fun interaction(providerId: String, flow: String): JsonElement =
-        manager.invoke(providerId, "login.interaction", buildJsonObject {
+        invoker.invoke(providerId, "login.interaction", buildJsonObject {
             put("provider", providerId)
             put("flow", flow)
         }, 0L)
@@ -104,13 +127,13 @@ class PluginLoginFlow(private val manager: PluginManager) {
             put("inputs", inputs)
             put("captcha", captcha ?: JsonNull)
         }
-        return parsePoll(manager.invoke(providerId, "login.submit", params, 0L))
+        return parsePoll(invoker.invoke(providerId, "login.submit", params, 0L))
     }
 
     /** 取消流程（尽力而为，插件可能已自行结束）。 */
     suspend fun cancel(providerId: String, flow: String) {
         runCatching {
-            manager.invoke(providerId, "login.cancel", buildJsonObject {
+            invoker.invoke(providerId, "login.cancel", buildJsonObject {
                 put("provider", providerId)
                 put("flow", flow)
             }, 0L)
