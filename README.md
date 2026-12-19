@@ -86,6 +86,8 @@ Gradle 8.11.1、AGP 8.7.3、Kotlin 2.1.0 均已通过编译与打包验证。
   宿主的 manifest 能力清单与缺口矩阵见 [docs/plugin-support.md](docs/plugin-support.md)。
 - **原生替代路径仍然保留**：「账号」页仍可建任意 OpenAI 兼容上游配置（`OpenAiCompatProvider`），
   模型映射绑定到具体配置；没有可用 WASM 插件的提供商可走这条路径。
+- **账号「测试」双路径**：有上游配置的账号请求该上游的 `/models`；插件提供商的账号让插件跑一次
+  `models.list`，返回模型列表即视为可用；失败信息直接显示插件返回的错误。
 - **用量采集插件** → 「设置 → 云端统计」，按固定 JSON 口径主动 POST 到用户配置的地址。
 - **定时任务插件** → 内置的 WorkManager 日维护（日志清理、网关 Key 到期提醒）与前台服务自启。
 - **`/v1/responses` 为单向 HTTP 实现**：源端是 WebSocket 双向协议（用于 Responses 原生会话），

@@ -1,4 +1,4 @@
-package com.agent2api.ui
+﻿package com.agent2api.ui
 
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
@@ -135,7 +135,7 @@ fun AccountsScreen() {
                     }
                 },
                 onEdit = { editing = account },
-                onProbe = { AccountProbe.run(storage, account) },
+                onProbe = { AccountProbe.run(storage, account, runCatching { GatewayRuntime.plugins() }.getOrNull()) },
                 onDelete = {
                     scope.launch {
                         storage.deleteAccount(account.id)
