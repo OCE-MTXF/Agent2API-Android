@@ -1,0 +1,461 @@
+package com.agent2api.service.plugin
+
+import android.util.Log
+import com.agent2api.core.AccountRecord
+import com.agent2api.data.store.GatewayStorage
+import dev.agent2api.provider.wasm.PluginCallException
+import dev.agent2api.provider.wasm.PluginHost
+import dev.agent2api.provider.wasm.WasmPlugin
+import dev.agent2api.provider.wasm.WireError
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/** 插件流式数据的接收端（`stream.head` / `stream.chunk`）。 */
+interface PluginStreamSink {
+    fun onHead(status: Int, headers: Map<String, String>)
+
+    fun onBytes(bytes: ByteArray)
+}
+
+/**
+ * 一次插件调用的宿主环境：把插件发起的 `http.*` / `store.*` / `settings.*` 等请求
+ * 落到 Android 侧的 OkHttp 与本地设置库。
+ *
+ * 生命周期与一次 `chat` 调用绑定；宿主方法都是同步的（插件在自己的栈上等待回应）。
+ */
+class WasmPluginSession(
+    private val storage: GatewayStorage,
+    private val client: OkHttpClient,
+    private val providerId: String,
+    private val accountId: Long,
+    private val account: AccountRecord?,
+    private val stream: PluginStreamSink?,
+    private val context: android.content.Context? = null,
+    private val stateStore: PluginStateStore = PluginStateStore(),
+) : PluginHost {
+
+    private data class OpenResponse(val response: Response)
+
+    private val responses = ConcurrentHashMap<String, OpenResponse>()
+    private val sessions = ConcurrentHashMap<String, Pair<JsonElement, Long>>()
+    private val locks = ConcurrentHashMap<String, Boolean>()
+    private val ids = AtomicLong()
+    private val blobs = HashMap<String, Blob>()
+    private var blobBytes = 0L
+
+    /** 单次调用内的二进制资源（请求体、图片下载的宿主侧缓冲），与上游 `resources.rs` 语义对齐。 */
+    private class Blob(val mime: String) {
+        val out = java.io.ByteArrayOutputStream()
+        var sealed = false
+    }
+
+    override fun dispatch(plugin: WasmPlugin, method: String, params: JsonElement): JsonElement {
+        val p = params as? JsonObject ?: JsonObject(emptyMap())
+        return when (method) {
+            "clock.now" -> JsonPrimitive(System.currentTimeMillis())
+            "clock.sleep" -> {
+                Thread.sleep((p.long("milliseconds") ?: 0L).coerceIn(0L, 30_000L))
+                JsonNull
+            }
+            "log" -> {
+                val level = p.string("level") ?: "info"
+                val message = p.string("message").orEmpty()
+                if (level == "error" || level == "warn") Log.w(TAG, "[$providerId] $message") else Log.i(TAG, "[$providerId] $message")
+                JsonNull
+            }
+            "notify" -> JsonNull
+            "account.get" -> accountJson()
+            "store.get" -> readStore(p.string("account") ?: accountId.toString())
+            "store.list" -> buildJsonArray { add(readStore(accountId.toString())) }
+            "store.update" -> {
+                writeStore(p.string("account") ?: accountId.toString(), p["secret"] ?: JsonNull)
+                JsonNull
+            }
+            "store.mark_limited" -> JsonNull
+            "store.ledger_get" -> readLedger(p.string("kind") ?: "default")
+            "store.ledger_put" -> {
+                writeLedger(p.string("kind") ?: "default", p["value"] ?: JsonNull)
+                JsonNull
+            }
+            "settings.get" -> JsonPrimitive(setting(settingsKey(p.string("key") ?: "")) ?: "")
+            "settings.set" -> {
+                putSetting(settingsKey(p.string("key") ?: ""), (p["value"] ?: JsonNull).toString())
+                JsonNull
+            }
+            "catalog.get" ->
+                setting("plugin.catalog.$providerId")?.let { runCatching { com.agent2api.core.GatewayJson.parseToJsonElement(it) }.getOrNull() } ?: JsonNull
+            "catalog.set" -> {
+                putSetting("plugin.catalog.$providerId", (p["value"] ?: JsonNull).toString())
+                JsonNull
+            }
+            "lock.acquire" -> {
+                val id = "lock-${ids.incrementAndGet()}"
+                locks[id] = true
+                JsonPrimitive(id)
+            }
+            "lock.release" -> {
+                locks.remove(p.string("id").orEmpty())
+                JsonNull
+            }
+            "session.get" -> sessions[p.string("id") ?: ""]?.let { (value, expireAt) ->
+                if (expireAt > 0 && expireAt < System.currentTimeMillis()) null else value
+            } ?: JsonNull
+            "session.put" -> {
+                val id = p.string("id") ?: ""
+                val ttl = p.long("ttl_ms") ?: 0L
+                sessions[id] = (p["value"] ?: JsonNull) to if (ttl > 0) System.currentTimeMillis() + ttl else 0L
+                JsonNull
+            }
+            "session.remove" -> {
+                sessions.remove(p.string("id").orEmpty())
+                JsonNull
+            }
+            // 与桌面端 state.rs 对齐：登录流程用它在 start 与 poll 之间传递快照。
+            "state.get" -> stateStore.get(stateNamespace(p), stateKey(p), p.long("schema") ?: stateKeyError())
+            "state.compare_exchange" -> stateStore.compareExchange(
+                namespace = stateNamespace(p),
+                key = stateKey(p),
+                schema = p.long("schema") ?: stateKeyError(),
+                expected = p.long("revision") ?: throw IllegalStateException("状态写入必须携带读取版本"),
+                value = p["value"] ?: JsonNull,
+                ttlMs = p.long("ttl_ms") ?: 900_000L,
+            )
+            "request.context" -> buildJsonObject { put("client_stream", true) }
+            "runtime.platform" -> JsonPrimitive("other")
+            "runtime.architecture" -> JsonPrimitive(hostArchitecture())
+            "runtime.client_fingerprint" -> JsonPrimitive(clientFingerprint())
+            "resource.create" -> {
+                val mime = p.string("mime") ?: ""
+                if (blobs.size >= MAX_RESOURCES || mime !in ALLOWED_MIME) {
+                    throw PluginCallException(WireError("资源数量或类型无效", code = "plugin_resource_limit"))
+                }
+                val id = "blob_" + java.util.UUID.randomUUID().toString().replace("-", "")
+                blobs[id] = Blob(mime)
+                buildJsonObject { put("id", id) }
+            }
+            "resource.append" -> {
+                val blob = blobs[p.string("id") ?: ""]
+                    ?: throw PluginCallException(WireError("资源不属于当前调用", code = "plugin_resource_limit"))
+                if (blob.sealed) throw PluginCallException(WireError("资源已封存", code = "plugin_resource_limit"))
+                val bytes = decodeBase64(p.string("data").orEmpty())
+                if (bytes.size > 96 * 1024) throw PluginCallException(WireError("资源分片过大", code = "plugin_resource_limit"))
+                if (blobBytes + bytes.size > MAX_RESOURCE_BYTES) {
+                    throw PluginCallException(WireError("单次调用资源总量超过 128 MiB", code = "plugin_resource_limit"))
+                }
+                blob.out.write(bytes)
+                blobBytes += bytes.size
+                buildJsonObject { put("size", blob.out.size()) }
+            }
+            "resource.seal" -> {
+                val id = p.string("id") ?: ""
+                val blob = blobs[id] ?: throw PluginCallException(WireError("资源不属于当前调用", code = "plugin_resource_limit"))
+                if (blob.out.size() == 0) throw PluginCallException(WireError("不能封存空资源", code = "plugin_resource_limit"))
+                blob.sealed = true
+                buildJsonObject {
+                    put("id", id)
+                    put("size", blob.out.size())
+                    put("mime", blob.mime)
+                }
+            }
+            "resource.read" -> {
+                val id = p.string("id") ?: ""
+                val blob = blobs[id] ?: throw PluginCallException(WireError("资源不属于当前调用", code = "plugin_resource_limit"))
+                val bytes = blob.out.toByteArray()
+                val offset = p.int("offset") ?: 0
+                val length = p.int("length") ?: (64 * 1024)
+                if (offset > bytes.size || length <= 0 || length > 64 * 1024) {
+                    throw PluginCallException(WireError("资源读取范围无效", code = "plugin_resource_limit"))
+                }
+                val end = minOf(offset + length, bytes.size)
+                buildJsonObject {
+                    put("data", Base64.getEncoder().encodeToString(bytes.copyOfRange(offset, end)))
+                    put("done", end == bytes.size)
+                    put("size", bytes.size)
+                }
+            }
+            "resource.remove" -> {
+                blobs.remove(p.string("id") ?: "")?.let { blobBytes -= it.out.size() }
+                JsonNull
+            }
+            "resource.fetch_public" -> {
+                val url = p.string("url") ?: throw PluginCallException(WireError("公共图片下载只接受 url 参数", code = "bad_params"))
+                if (!url.startsWith("https://")) throw PluginCallException(WireError("公共下载只接受 https 地址", code = "bad_params"))
+                fetchPublic(url)
+            }
+            "stream.head" -> {
+                stream?.onHead(p.int("status") ?: 200, headerMap(p["headers"]))
+                JsonNull
+            }
+            "stream.chunk" -> {
+                val bytes = decodeBase64(p.string("data").orEmpty())
+                stream?.onBytes(bytes)
+                JsonNull
+            }
+            "http.open" -> {
+                val body = p.string("resource")?.let { rawBlob(it) } ?: p.string("body")?.let(::decodeBase64)
+                open(p.string("method") ?: "GET", p.string("url").orEmpty(), p["headers"], body, timeout(p))
+            }
+            "http.open_account" -> {
+                val base = accountBaseUrl()
+                    ?: throw PluginCallException(WireError("该账号缺少服务地址，无法发起账号级请求", code = "unsupported"))
+                val body = p.string("resource")?.let { rawBlob(it) } ?: p.string("body")?.let(::decodeBase64)
+                open(p.string("method") ?: "GET", base.trimEnd('/') + p.string("path").orEmpty(), p["headers"], body, timeout(p))
+            }
+            "http.read" -> readBody(p.string("id").orEmpty())
+            "http.close" -> {
+                closeBody(p.string("id").orEmpty())
+                JsonNull
+            }
+            "native.call" -> throw PluginCallException(
+                WireError("Android 端暂不支持原生辅助能力：${p.string("helper").orEmpty()}", code = "unsupported")
+            )
+            else -> throw PluginCallException(WireError("宿主不支持该能力：$method", code = "unsupported"))
+        }
+    }
+
+    private fun accountJson(): JsonElement {
+        val record = account
+        return buildJsonObject {
+            put("id", accountId.toString())
+            put("provider", providerId)
+            put("name", record?.name ?: "")
+            putJsonObject("public") {
+                put("id", accountId.toString())
+                put("name", record?.name ?: "")
+                put("provider", providerId)
+                put("enabled", record?.enabled ?: true)
+                put("priority", record?.priority ?: 0)
+            }
+            put("secret", record?.credentials ?: JsonObject(emptyMap()))
+            put("usageQueryCall", false)
+            put("accountMaintenanceCall", false)
+        }
+    }
+
+    private fun accountBaseUrl(): String? {
+        val credentials = account?.credentials ?: return null
+        for (key in listOf("baseUrl", "base_url", "apiBase", "api_base")) {
+            credentials[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return null
+    }
+
+    private fun readStore(account: String): JsonElement =
+        setting(storeKey(account))?.let { runCatching { com.agent2api.core.GatewayJson.parseToJsonElement(it) }.getOrNull() } ?: JsonNull
+
+    private fun writeStore(account: String, value: JsonElement) {
+        putSetting(storeKey(account), value.toString())
+    }
+
+    private fun readLedger(kind: String): JsonElement =
+        setting(ledgerKey(kind))?.let { runCatching { com.agent2api.core.GatewayJson.parseToJsonElement(it) }.getOrNull() } ?: JsonNull
+
+    private fun writeLedger(kind: String, value: JsonElement) {
+        putSetting(ledgerKey(kind), value.toString())
+    }
+
+    private fun storeKey(account: String) = "plugin.store.$providerId.$account"
+
+    private fun ledgerKey(kind: String) = "plugin.ledger.$providerId.$accountId.$kind"
+
+    private fun settingsKey(key: String) = "plugin.setting.$providerId.$key"
+
+    /** 登录域按「提供商」隔离（安卓同一时刻只跑一条登录流程），会话域按会话标识隔离。 */
+    private fun stateNamespace(p: JsonObject): String = when (p.string("scope")) {
+        "login" -> "$providerId:login"
+        "conversation" -> "$providerId:conv:" + (p.string("conversation") ?: "default")
+        else -> "$providerId:call"
+    }
+
+    private fun stateKey(p: JsonObject): String {
+        val key = p.string("key").orEmpty()
+        if (key.isEmpty() || key.length > 256 || key.contains('\u0000')) throw IllegalStateException("插件状态名称无效")
+        return key
+    }
+
+    private fun stateKeyError(): Nothing = throw IllegalStateException("插件状态格式版本无效")
+
+    private fun setting(key: String): String? = runCatching {
+        val value = runBlocking { storage.setting(key, "") }
+        value.takeIf { it.isNotEmpty() }
+    }.getOrElse {
+        Log.w(TAG, "读取插件设置失败：$key", it)
+        null
+    }
+
+    private fun putSetting(key: String, value: String) {
+        runCatching { runBlocking { storage.putSetting(key, value) } }
+            .onFailure { Log.w(TAG, "写入插件设置失败：$key", it) }
+    }
+
+    private fun open(method: String, url: String, headers: JsonElement?, body: ByteArray?, timeoutMs: Long?): JsonElement {
+        if (url.isBlank()) throw PluginCallException(WireError("请求缺少地址", code = "invalid_request"))
+        val builder = Request.Builder().url(url)
+        headerMap(headers).forEach { (name, value) -> builder.addHeader(name, value) }
+        val contentType = headerMap(headers)["content-type"]?.toMediaType()
+        val upper = method.uppercase()
+        if (upper == "GET" || upper == "HEAD") {
+            builder.method(upper, null)
+        } else {
+            builder.method(upper, (body ?: ByteArray(0)).toRequestBody(contentType))
+        }
+
+        val call = client.newBuilder()
+            .readTimeout((timeoutMs ?: 120_000L).coerceIn(1_000L, 600_000L), TimeUnit.MILLISECONDS)
+            .build()
+            .newCall(builder.build())
+
+        val response = try {
+            call.execute()
+        } catch (error: Exception) {
+            throw PluginCallException(WireError("网络请求失败：${error.message ?: error.javaClass.simpleName}", code = "network"))
+        }
+
+        val id = "http-${ids.incrementAndGet()}"
+        responses[id] = OpenResponse(response)
+        val raw = response.headers.map { name -> JsonArray(listOf(JsonPrimitive(name.first.lowercase()), JsonPrimitive(name.second))) }
+        return buildJsonObject {
+            put("status", response.code)
+            put("headers", JsonObject(response.headers.map { it.first.lowercase() to JsonPrimitive(it.second) }.toMap()))
+            put("headers_raw", JsonArray(raw))
+            put("id", id)
+        }
+    }
+
+    private fun readBody(id: String): JsonElement {
+        val entry = responses[id] ?: throw PluginCallException(WireError("网络连接已关闭", code = "network"))
+        val input = entry.response.body?.byteStream()
+            ?: return buildJsonObject { put("done", true) }
+        val buffer = ByteArray(64 * 1024)
+        val read = runCatching { input.read(buffer) }.getOrElse { -1 }
+        if (read <= 0) {
+            closeBody(id)
+            return buildJsonObject { put("done", true) }
+        }
+        return buildJsonObject {
+            put("data", Base64.getEncoder().encodeToString(buffer.copyOf(read)))
+        }
+    }
+
+    private fun closeBody(id: String) {
+        responses.remove(id)?.let { entry ->
+            runCatching { entry.response.body?.close() }
+            runCatching { entry.response.close() }
+        }
+    }
+
+    private fun timeout(params: JsonObject): Long? = params.long("timeout_ms")
+
+    private fun headerMap(element: JsonElement?): Map<String, String> = when (element) {
+        null, JsonNull -> emptyMap()
+        is JsonObject -> element.entries.mapNotNull { (key, value) ->
+            (value as? JsonPrimitive)?.contentOrNull?.let { key.lowercase() to it }
+        }.toMap()
+        is JsonArray -> element.mapNotNull { item ->
+            val pair = item as? JsonArray ?: return@mapNotNull null
+            val name = (pair.getOrNull(0) as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            val value = (pair.getOrNull(1) as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            name.lowercase() to value
+        }.toMap()
+        else -> emptyMap()
+    }
+
+    private fun decodeBase64(text: String): ByteArray =
+        if (text.isEmpty()) ByteArray(0) else runCatching { Base64.getDecoder().decode(text) }
+            .getOrElse { throw PluginCallException(WireError("请求正文编码无效", code = "invalid_request")) }
+
+    private fun rawBlob(id: String): ByteArray {
+        val blob = blobs[id]?.takeIf { it.sealed }
+            ?: throw PluginCallException(WireError("资源未完成或不属于当前调用", code = "plugin_resource_limit"))
+        return blob.out.toByteArray()
+    }
+
+    /** 下载已授权公网图片：不带任何账号凭据，结果登记为已封存资源（与上游 `Resources::fetch_public` 对齐）。 */
+    private fun fetchPublic(url: String): JsonElement {
+        if (blobs.size >= MAX_RESOURCES) {
+            throw PluginCallException(WireError("单次调用资源数量超过 16 个", code = "plugin_resource_limit"))
+        }
+        val remaining = MAX_RESOURCE_BYTES - blobBytes
+        if (remaining <= 0) throw PluginCallException(WireError("单次调用资源总量超过 128 MiB", code = "plugin_resource_limit"))
+        val request = Request.Builder().url(url).get().build()
+        val response = runCatching { client.newCall(request).execute() }
+            .getOrElse { throw PluginCallException(WireError("网络请求失败：${it.message}", code = "network")) }
+        return response.use { res ->
+            if (!res.isSuccessful) throw PluginCallException(WireError("公共下载失败：HTTP ${res.code}", code = "network"))
+            val length = res.body?.contentLength() ?: -1L
+            if (length > remaining) throw PluginCallException(WireError("公共下载超过资源总量上限", code = "plugin_resource_limit"))
+            val bytes = res.body?.bytes()
+                ?: throw PluginCallException(WireError("公共下载响应为空", code = "network"))
+            if (bytes.size > remaining) throw PluginCallException(WireError("公共下载超过资源总量上限", code = "plugin_resource_limit"))
+            val mime = when (res.header("content-type")?.substringBefore(';')?.trim()) {
+                "image/png", "image/jpeg", "image/webp" -> res.header("content-type")!!.substringBefore(';').trim()
+                else -> "application/octet-stream"
+            }
+            val id = "blob_" + java.util.UUID.randomUUID().toString().replace("-", "")
+            val blob = Blob(mime)
+            blob.out.write(bytes)
+            blob.sealed = true
+            blobs[id] = blob
+            blobBytes += bytes.size
+            buildJsonObject {
+                put("id", id)
+                put("size", bytes.size)
+                put("mime", mime)
+            }
+        }
+    }
+
+    private fun hostArchitecture(): String = when (android.os.Build.SUPPORTED_ABIS.firstOrNull()) {
+        "arm64-v8a" -> "aarch64"
+        "armeabi-v7a", "armeabi" -> "arm"
+        "x86_64" -> "x86_64"
+        "x86" -> "x86"
+        else -> "aarch64"
+    }
+
+    private fun clientFingerprint(): String {
+        val raw = context?.let {
+            runCatching {
+                android.provider.Settings.Secure.getString(it.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+            }.getOrNull()
+        }
+            ?.takeIf { it.isNotBlank() }
+            ?: throw PluginCallException(WireError("客户端标识来源不可用", code = "unsupported"))
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(("agent2api:$raw").toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+
+    private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+
+    private companion object {
+        const val TAG = "WasmPluginHost"
+        const val MAX_RESOURCES = 16
+        const val MAX_RESOURCE_BYTES = 128L * 1024 * 1024
+        val ALLOWED_MIME = setOf("image/png", "image/jpeg", "image/webp", "application/octet-stream")
+    }
+}

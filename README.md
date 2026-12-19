@@ -1,176 +1,96 @@
-<div align="center">
+# Agent2API for Android
 
-# Agent2API
+把桌面端 Agent2API 的**网关内核**搬到 Android：本机跑一个 OpenAI 兼容的 HTTP 网关，
+用多账号轮转把请求转发到上游，并提供账号 / 模型映射 / 网关 Key / 日志 / 设置的手机界面。
 
-**An AI routing gateway with Agent client takeover, unifying model APIs and local client configuration**
+> 复用协议与路由语义，并**移植了提供商 WASM 插件宿主**（Chicory，纯 JVM 解释执行）；
+> 插件页可导入桌面端同一套 `agent2api-wasm-<id>.wasm` 包，按 manifest 能力在安卓上直接运行。
+> 桌面端专属能力（本地凭证/钥匙串、拉起桌面程序、受托浏览器登录等）无法提供，
+> 具体到每家提供商的缺口见 [docs/plugin-support.md](docs/plugin-support.md)。
 
-**English** | [简体中文](./docs/README.zh-CN.md) | [繁體中文](./docs/README.zh-Hant.md) | [日本語](./docs/README.ja.md) | [한국어](./docs/README.ko.md) | [Português (BR)](./docs/README.pt-BR.md)
+## 模块
 
-[![license](https://img.shields.io/badge/license-AGPL--3.0-green)](./LICENSE)
-[![release](https://img.shields.io/github/v/release/aimod-cc/Agent2API?include_prereleases)](https://github.com/aimod-cc/Agent2API/releases/latest)
-[![docker pulls](https://img.shields.io/docker/pulls/aimodcc/agent2api)](https://hub.docker.com/r/aimodcc/agent2api)
-[![stars](https://img.shields.io/github/stars/aimod-cc/Agent2API?style=flat&color=yellow)](https://github.com/aimod-cc/Agent2API/stargazers)
-[![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-blue)](https://github.com/aimod-cc/Agent2API/releases/latest)
+| 模块 | 说明 |
+| --- | --- |
+| `gateway-core` | 纯 Kotlin/JVM：错误协议、模型目录与路由、SSE 编码、协议转换（无 Android 依赖） |
+| `provider-api` | 上游适配契约（`ProviderAdapter` / `ProviderConfig` / `ProviderChunk`…，对应桌面端的 Provider 插件接口） |
+| `provider-openai-compat` | OpenAI 兼容上游实现（Chat Completions、SSE、错误分类、冷却判定），每个上游配置一个实例 |
+| `gateway-http` | Ktor 服务端（CIO）：`/v1/chat/completions`、`/v1/models`、`/v1/messages`、`/v1/count_tokens`、`/v1/responses`、CORS、鉴权 |
+| `data` | Room 持久化（账号 / 网关 Key / Provider 配置 / 模型映射 / 请求日志 / 统计 / 设置）+ Keystore AES-GCM 加密 |
+| `service` | 前台服务（`specialUse`）：装配依赖、启停 Ktor、通知与停止按钮、WakeLock / WifiLock、开机自启、云端统计上报循环 |
+| `work` | WorkManager 日维护：日志清理、网关 Key 到期提醒 |
+| `ui` | Compose Material3 界面（网关 / 账号与上游 / 模型 / 密钥 / 日志 / 设置） |
+| `app` | 壳工程：Application、MainActivity、清单合并 |
 
-[✨ Key Features](#-key-features) • [💬 Community & Support](#-community--support) • [🚀 Quick Start](#-quick-start) • [📦 Installation & deployment](./docs/install.en.md) • [📸 Screenshots](#-screenshots) • [🔧 Development & Build](#-development--build) • [📜 Usage Notice](#-usage-notice)
+## 构建
 
-</div>
-
----
-
-Agent2API is an **AI routing gateway with Agent client takeover**. It exposes a unified model API for custom AI providers and centralizes account routing, model mapping, gateway keys and request reports. It also manages local Agent clients' connection profiles, including importing, switching and previewing configuration changes.
-
-## ✨ Key Features
-
-- 🔌 **Unified model APIs** — OpenAI Chat / Responses / Images and Anthropic Messages, with a unified model catalog; Raccoon, Loomy, Antigravity, ModelScope, WorkBuddy and Doubao Work supply image generation, while Raccoon, Loomy, Antigravity, ModelScope and WorkBuddy also support reference-image editing. Both are available as AI assistant tools
-- 🧭 **AI routing** — model mapping, account priority, load balancing, session affinity and failover in one place
-- 🤖 **Agent client takeover** — manage multiple connection profiles for local clients, import existing settings, preview writes and switch between the gateway and custom services
-- 🧩 **Plugin extensions** — additional providers are installed and updated separately, with regions and quota pools kept isolated. The former foundation packages now include CodeArts chat, official sign-in, managed renewal and benefits; CatPaw chat, tool continuation, image input and authorized live desktop accounts; Doubao Work chat, asynchronous replies, image upload/generation, sign-in, desktop import, check-in and task rewards; and separate MonkeyCode China/International chat tasks, tool bridges, sign-in and daily check-in. MonkeyCode tasks and desktop credential access require explicit permission. Kiro managed sign-in and explicitly enrolled Cline Free renewal remain available. These source implementations have not been verified with live accounts.
-- 🧰 **Web tool emulation** — a shared gateway layer converts tools and their history/results for explicitly declared Zhipu Qingyan, DeepSeek Web and Tabbit models. Enabled by default with an off switch; not native web functionality and not yet verified with live accounts.
-- 🛡️ **Egress proxies** — select proxy-pool exits for accounts and update tasks
-- 🔑 **Gateway security** — scoped gateway keys, optional human verification for panel sign-in, and model requests refused by default until a key is configured
-- 📊 **Request reports** — request volume, success rate, token usage, cache hit rate and a 365-day heatmap
-- ⏰ **Background maintenance** — model catalog refresh, credential maintenance and software update checks; daily check-in runs per provider on that provider's own window (Qoder 10:01, ZCode 19:01, others follow the schedule time), plus a catch-up round that only touches accounts not yet checked in; additional provider-specific tasks are supplied by plugins
-- 🖥️ **Three deployment forms** — Windows / macOS / Linux desktop apps, headless Windows / Linux servers and Docker (amd64 / arm64); no Node runtime required, with a six-language interface
-
-## ❤️ Sponsors
-
-Thanks to Beichen API, IPWO and ProxyLane for sponsoring this project.
-
-<table>
-<tr>
-<td width="180" align="center"><a href="https://beichenapi.com/register?aff=QWJJYF7PT8SY"><img src="./desktop-tauri/ui/assets/providers/beichen.png" alt="Beichen API" width="64" /><br /><strong>Beichen API</strong></a></td>
-<td><strong>One API for multiple leading model providers.</strong><br />Beichen offers an OpenAI-compatible AI API relay with streaming responses and connection support for long-reasoning models. Select the first card in Agent2API's Add account → API templates, then enter your own API key alongside the prefilled endpoint.<br /><br /><a href="https://beichenapi.com/register?aff=QWJJYF7PT8SY"><strong>Register / Get an API key ↗</strong></a></td>
-</tr>
-<tr>
-<td width="180" align="center"><a href="https://www.ipwo.net/?code=LQW28BAYK"><img src="./desktop-tauri/ui/assets/sponsors/ipwo.png" alt="IPWO" width="140" /><br /><strong>IPWO Residential IPs</strong></a></td>
-<td><strong>Rotating, static and unlimited residential proxy plans.</strong><br />IPWO offers residential IPs across multiple regions, with country- and city-level targeting and HTTP(S) / SOCKS5 support. Add the proxy address in Agent2API's Network proxy page for use by accounts and service routes.<br /><br /><a href="https://www.ipwo.net/?code=LQW28BAYK"><strong>Explore plans / Get residential IPs ↗</strong></a></td>
-</tr>
-<tr>
-<td width="180" align="center"><a href="https://proxylane.dev/zh-cn/isp-proxies?utm_source=agent2api&utm_medium=partnership&utm_campaign=agent2api_202610&utm_content=github_readme"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/proxylane-logo-for-dark-bg.png" /><img src="./assets/proxylane-logo-for-light-bg.png" alt="ProxyLane" width="140" /></picture><br /><strong>ProxyLane Static ISP</strong></a></td>
-<td><strong>Dedicated native static residential ISP proxies for AI accounts.</strong><br />IPs come from real home broadband operators with low Scamalytics fraud scores, and each IP is dedicated to you with unlimited traffic starting from $3.90. Add one exit per account on Agent2API's Network proxy page. Use code <code>AGENT2API25</code> for 25% off your first purchase.<br /><br /><a href="https://proxylane.dev/zh-cn/isp-proxies?utm_source=agent2api&utm_medium=partnership&utm_campaign=agent2api_202610&utm_content=github_readme"><strong>Explore plans / Get static IPs ↗</strong></a></td>
-</tr>
-</table>
-
-## 💬 Community & Support
-
-- **QQ groups**: Agent2API chat groups; search the group number in QQ to join.
-  - Group 1: `1127656296`
-  - Group 2: `1130894674`
-  - Group 3: `1108276647`
-- **Telegram group**: <https://t.me/+9gM8YPvgRL02NGRl>
-- **💖 Donate**: if Agent2API helps you, you are welcome to [buy the author a coffee](./docs/SPONSOR.md); donations are voluntary and unlock nothing.
-- **🤝 Sponsorship / business**: want to sponsor the project, or feature your product here? Email [541675139@qq.com](mailto:541675139@qq.com).
-
-## 🚀 Quick start
-
-Three forms — pick the one that matches your setup; **the complete install, upgrade, uninstall and troubleshooting guide is in [Installation & deployment](./docs/install.en.md)**.
-
-| Form | Artifact | Interface |
-| --- | --- | --- |
-| **Desktop** (Windows / macOS / Linux) | `Agent2API_<version>_x64-setup.exe`, `_universal.dmg`, `_amd64.deb`, `_amd64.AppImage` | App window |
-| **Server** (Windows Server / Linux, headless) | `agent2api-server-windows-amd64.zip`, `agent2api-server-linux-<arch>.tar.gz` | Browser panel |
-| **Docker** | `aimodcc/agent2api:latest` (amd64 / arm64) | Browser panel |
-
-**Desktop**: add a custom provider and account, create a gateway key, then apply a connection profile on the Agent page or configure your client with `http://127.0.0.1:3065/v1` and that key. Additional provider capabilities require the corresponding plugin.
-
-**Server** (no GUI; registered as a system service and started at boot):
-
-```bash
-# Linux
-tar -xzf agent2api-server-linux-amd64.tar.gz && cd agent2api-server-linux-amd64 && sudo bash install.sh
-```
+需要 JDK 17 与 Android SDK（compileSdk 35，minSdk 26 / targetSdk 35）。仓库内未提交 `local.properties`，
+用环境变量指定 SDK；Gradle Wrapper 已一并提交，首次执行会自动下载 Gradle 8.11.1：
 
 ```powershell
-# Windows Server (administrator PowerShell)
-Expand-Archive agent2api-server-windows-amd64.zip -DestinationPath C:\agent2api-pkg
-cd C:\agent2api-pkg; .\install-service.ps1
+$env:JAVA_HOME = 'C:\Program Files\Java\jdk-17.0.4'
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+.\gradlew.bat :app:assembleDebug          # macOS / Linux: ./gradlew :app:assembleDebug
 ```
 
-**Docker**:
+产物：`android/app/build/outputs/apk/debug/app-debug.apk`。
 
-```bash
-docker run -d --name agent2api --restart unless-stopped -p 3065:3065 -v ./data:/data aimodcc/agent2api:latest
+首次构建需要联网拉取依赖（Compose / Ktor / Room / JUnit 等）。
+Gradle 8.11.1、AGP 8.7.3、Kotlin 2.1.0 均已通过编译与打包验证。
+
+## 测试
+
+```powershell
+.\gradlew.bat :gateway-core:test :gateway-http:test :provider-openai-compat:test
+.\gradlew.bat :service:testDebugUnitTest
 ```
 
-Whichever form you pick, open the panel afterwards (`http://127.0.0.1:3065/`; use the host IP for the server and Docker forms), register the admin account, then create a key on the "Gateway Keys" page. Connectivity check: `curl http://127.0.0.1:3065/health`
+共 60 例，全部通过：
 
-**Mobile**: open `http://<gateway IP>:3065/m` in a browser (you can "Add to Home Screen" for a full-screen PWA). For a standalone icon, install `Agent2API-<version>.apk` (Android) or `Agent2API-<version>.ipa` (iOS, unsigned — re-sign it yourself) from the Release. Details: [Install & deploy → Mobile](./docs/install.en.md#mobile).
+- 网关核心 18 例：协议转换金标准（Responses/Anthropic → Chat、工具调用、count_tokens 估算）、错误协议形状、选路排序、冷却按上游真名隔离、冷却上限与过期、模型解析与 Key 名单；
+- 网关 HTTP 表面 9 例：鉴权、CORS、SSE、Anthropic 视图、count_tokens、404/501；
+- 转发流水线 10 例：429 冷却换号、401 刷新重试、致命错误直通、内容拦截不重试、全冷却 429、流式分块、客户端断开取消、缺少 model 补写、按模型绑定选 Provider；
+- 真端口冒烟 2 例：CIO 实际绑定随机端口，走真实 TCP 验证 `/health`、匿名列表、401、非流式、SSE、`/v1/messages`、count_tokens 与 `/v1/responses`（含 SSE 事件序列）；
+- OpenAI provider 15 例：URL 归一、请求改写、SSE 增量、错误分类、`[DONE]`、重试改写等；
+- service 6 例：多 Provider 注册表（按配置创建 / 复用 / 未知 id / 空 id）与云端上报正文口径。
 
-## 📸 Screenshots
+## 使用
 
-### Accounts
+1. 打开 App →「网关」→「启动」，首次会请求通知权限；前台通知常驻，可一键停止。
+2. 「账号」页先建**上游配置**（Id、显示名、Base URL、可选 Organization，默认一个 `openai` 配置指向
+   `https://api.openai.com/v1`），再给每个上游加账号 API Key。
+3. 「模型」建对外模型名 → 上游模型名的映射，绑定到某个上游配置，并设置默认模型。
+   转发时按绑定的配置取账号，账号间按优先级轮转，429/401 会按源端语义冷却或刷新重试。
+4. 「密钥」创建网关 API Key（只在创建时展示一次，可限模型名单与有效期）。
+5. 客户端把 Base URL 指向 `http://127.0.0.1:<端口>/v1`，API Key 填上一步的值；
+   需要手机与电脑同网时，在「设置」打开「允许局域网访问」，用 `http://<手机IP>:<端口>/v1`。
+6. 「设置 → 云端统计」填上报地址（可选 Token 与间隔），网关启动期间按间隔 POST 每日请求量与 token 汇总；
+   「立即上报」可手动触发，结果显示在按钮下方。
 
-![Accounts page: global queue, per-model rate-limit cooldown, expiry and balance](./assets/screenshots/accounts.png)
+默认端口 3065（与桌面端一致），监听 `127.0.0.1`；日志保留天数与 SSE 心跳（默认 15 秒）在「设置」里改。
 
-Add account:
+## 与桌面端的差异
 
-![Add account: choose provider and edition, then sign in on the web](./assets/screenshots/add-account.png)
+- **WASM 提供商插件可原样运行**：`provider-wasm` 用 Chicory 解释执行 wasm32 插件，实现
+  `agent2api.call` / `agent2api.read` 宿主 ABI 与 `a2a_*` 导出；`service` 提供 `http.*`、`store.*`、
+  `settings.*`、`catalog.*`、`log`、`resource.*` 与 `runtime.*` 等宿主方法。插件页可导入 wasm 包、
+  导入 zip、下载官方发布包、自检，并把插件声明的 provider 自动注册为账号页可选的提供商。
+  声明 `login.interaction.v1` 的插件还可在账号对话框里用「网页登录（插件）」完成浏览器授权。
+  宿主的 manifest 能力清单与缺口矩阵见 [docs/plugin-support.md](docs/plugin-support.md)。
+- **原生替代路径仍然保留**：「账号」页仍可建任意 OpenAI 兼容上游配置（`OpenAiCompatProvider`），
+  模型映射绑定到具体配置；没有可用 WASM 插件的提供商可走这条路径。
+- **用量采集插件** → 「设置 → 云端统计」，按固定 JSON 口径主动 POST 到用户配置的地址。
+- **定时任务插件** → 内置的 WorkManager 日维护（日志清理、网关 Key 到期提醒）与前台服务自启。
+- **`/v1/responses` 为单向 HTTP 实现**：源端是 WebSocket 双向协议（用于 Responses 原生会话），
+  Android 按无状态 HTTP 语义实现——请求态转 Chat 转发，响应侧产出 `response` 对象
+  （`output_text` / `output`）或完整 SSE 事件序列（`response.created` → `output_text.delta` → `completed`），
+  并支持 `/v1/responses/count_tokens`。不支持的字段（`previous_response_id`、`store` 等）按无状态处理。
+- **统计口径**：本地 Room 记录请求量 / 成功率 / token 汇总，云端上报只发每日聚合，不发请求明细。
+- **进程内运行**：网关与界面同进程；系统回收后依赖 START_STICKY 与开机自启恢复，不做独立子进程。
+- **设备侧验证范围**：已在 Android 模拟器（Android 9，雷电）上跑通安装、密钥/账号创建、前台服务启动，
+  以及 `adb forward` 后的 `/health`、匿名 `/v1/models`、带 Key 的鉴权通过路径与无 Key 的 401；
+  Doze、厂商后台限制、长时间 SSE 长连接等场景仍需在更多真机上回归。
 
-### Model management
+## 许可证
 
-![Model management: per-provider model catalog with rate, context and mappings](./assets/screenshots/models.png)
-
-### Report
-
-Overview: requests / success rate / tokens / top model, with account and provider rankings, usage donuts and a 365-day activity heatmap:
-
-![Report overview: stat cards, top accounts / providers, model and provider usage donuts](./assets/screenshots/report-overview.png)
-
-Trends: 24-hour **cache hit rate** (line) and **token consumption** (area) on twin axes, with a per-day token bar chart below:
-
-![Report trends: dual-axis cache hit rate and token consumption, per-day token bars](./assets/screenshots/report-trends.png)
-
-## 🔧 Development & Build
-
-### Requirements
-
-- Rust >= 1.77 and the Tauri 2 toolchain (to compile the desktop app itself; Windows also needs the WebView2 runtime)
-- Node.js >= 18.17 (only to run `npm run tauri:*` and frontend build scripts; the desktop app does not depend on Node at runtime)
-- Target platforms: Windows / macOS / Linux desktops, headless Windows / Linux servers, and a Docker server
-
-### Common scripts
-
-```bash
-npm run tauri:install      # Install desktop dependencies (same as npm --prefix desktop-tauri install)
-npm run tauri:dev          # Launch the desktop app in dev mode (with hot reload)
-npm run tauri:build        # Build the desktop installer
-
-npm run build:icon         # Generate the icon source image (run after changing the icon design, then run tauri icon)
-```
-
-The build artifact is `target/release/bundle/nsis/Agent2API_<version>_x64-setup.exe` (about 8.6 MB as of 3.0; `src-tauri/.cargo/config.toml` points cargo's `target-dir` at the project root's `target/`).
-
-The macOS `.dmg` **can only be built on macOS** (`npm --prefix desktop-tauri run build -- --target universal-apple-darwin`) — it cannot be cross-compiled from Windows, so the official artifact comes from the CI `build` workflow (`macos-latest`, two targets merged). Docker images and the server archives used for in-container updates come from the same workflow's `linux-server` job, which reuses the Dockerfile's compile path so the executable inside is built from the same toolchain as the image.
-
-## 📜 Usage Notice
-
-### Credential and data security
-
-Account credentials are encrypted in the local database, but exports, backups and key files may still contain sensitive data. Keep them private; do not upload them to public repositories or cloud storage, or share them with others.
-
-### No warranty
-
-The project is provided "as is", without guarantees of availability, stability, security or suitability for a particular purpose. Trademarks and services belong to their respective owners. The complete license and warranty terms are in [LICENSE](./LICENSE).
-
-## 📄 License
-
-This project uses the same [GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE) as the provider plugin repository. Use, modification and distribution, including commercial use, are permitted under the license. Preserve copyright and license notices and fulfill applicable source-code obligations. If you offer a modified version over a network, you must offer its Corresponding Source to those users.
-
-## ⭐ Star History
-
-<a href="https://star-history.com/#aimod-cc/Agent2API&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=aimod-cc/Agent2API&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=aimod-cc/Agent2API&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=aimod-cc/Agent2API&type=Date" />
-  </picture>
-</a>
-
-<div align="center">
-
-**[Download the latest release](https://github.com/aimod-cc/Agent2API/releases/latest)** • **[Report an issue](https://github.com/aimod-cc/Agent2API/issues)**
-
-If this project helps you, a ⭐️ Star is appreciated!
-
-</div>
+本目录代码随仓库根 [LICENSE](../LICENSE) 以 **AGPL-3.0** 授权。
