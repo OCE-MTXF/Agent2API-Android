@@ -2,9 +2,9 @@
 
 安卓版与桌面端共用同一套提供商 WASM 插件（`agent2api-wasm-<id>`，ABI 版本 1）。宿主的 manifest 能力（`requires`）决定插件能否启动；缺失能力会在插件页红色列出并禁止自检。
 
-当前 **20 / 34** 家可加载，其中 7 家只用宿主通用协议（`accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`），13 家额外声明了桌面端能力或短信登录能力，安卓端以「兼容占位 / 实验性实现」方式放行。
+当前 **21 / 34** 家可加载，其中 8 家只用宿主通用协议（`accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`、`trae`），13 家额外声明了桌面端能力或短信登录能力，安卓端以「兼容占位 / 实验性实现」方式放行。
 
-宿主已声明的能力（33）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1。
+宿主已声明的能力（35）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、login.managed.v1、login.loopback.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1。
 
 > `checkin.rolling.v1`、`tasks.v1`、`images.v1`、`protocol.convert.v1` 属于宿主承担契约的能力：安卓端没有签到、任务、生图入口，协议转换由宿主自己的编码器完成，插件不会在这些路径上被调用。对纯聊天场景是安全的，但不等于完整实现。
 
@@ -13,6 +13,8 @@
 > `login.interaction.v1` 已接通：账号对话框里的「插件登录」会走 `PluginLoginFlow`（宿主生成流程标识 → 插件返回授权地址与轮询间隔 → 系统浏览器授权 → 轮询取回凭据写入账号）。
 
 > `login.sms.v1` 已接通（**实验性**）：「短信验证码登录（实验）」入口把 `login.sms.send` / `login.sms.verify` 转给插件的 `admin.action`，宿主只做手机号/验证码表单与账号落库；手机号校验、重发冷却、票据与人机验证 challenge 都由插件自己负责。目前没有真实手机号可测，只验证了插件侧对 `admin.action` 的应答形状（`autoclaw` 的 `login.start` 会明确回「请使用手机验证码登录」，说明短信通道才是它的预期入口）。
+
+> `login.managed.v1` / `login.loopback.v1` 已接通：插件用 `login.context` 拿回宿主生成的流程上下文，`login.input.take` 取一次性用户材料，`login.loopback.open` 起一个 `127.0.0.1` 临时监听并拿回 `callbackUrl`（手机浏览器同样可达本机回环），授权完成后的回调由宿主校验 `state` 并 200 应答，最后宿主把插件发布的步骤（`login.step.publish`）展示在对话框里。也就是说，**插件自带授权码/设备码流程的托管登录可以真的跑通**，桌面端那套「受托浏览器 + 逐家自动化」没有移植。当前可加载到这一步的 Provider 是 `trae`（PKCE + 本机回调）。
 
 | 提供商 | 缺失能力数 | 缺少的能力 |
 | --- | --- | --- |
@@ -43,7 +45,6 @@
 | `doubaowork` | 2 | claim.doubao-tasks.v1<br>http.doubao-turn.v1 |
 | `monkeycode` | 2 | http.managed-task.v1<br>crypto.monkeycode-cap.v1 |
 | `monkeycode-intl` | 2 | http.managed-task.v1<br>crypto.monkeycode-cap.v1 |
-| `trae` | 2 | login.managed.v1<br>login.loopback.v1 |
 | `zcode` | 2 | verification.account.v1<br>verification.claim.v1 |
 | `zcode-intl` | 2 | verification.account.v1<br>verification.claim.v1 |
 | `autoclaw-intl` | 3 | login.managed.v1<br>login.loopback.v1<br>login.captcha.aliyun.v1 |
@@ -55,7 +56,7 @@
 
 - `native.helpers.v1` / `desktop.credentials.v1`：读取桌面客户端本地凭证与系统钥匙串。
 - `desktop.launch.v1`：拉起桌面程序。
-- `login.managed.v1` / `login.loopback.v1`：桌面端受托浏览器登录与本机回调。
+- `login.captcha.*`：桌面端代过阿里云/极验/阿里云短信的人机验证（`login.managed.v1`、`login.loopback.v1` 已由宿主自实现，不再此列）。
 - `http.*-turn.v1`：依赖主程序模拟客户端私有接口。
 - `login.captcha.*`：桌面端代过阿里云/极验/阿里云短信的人机验证。
 
@@ -76,14 +77,27 @@
 
 凭据落库后，后续对话请求由插件自己读取 `credentials`，与内置 Provider 行为一致。
 
-## 其余 14 家为什么仍不能加载
+## 其余 13 家：逐家缺口（来自上游 `wasm/<id>/wasm.json`）
 
-按 manifest 的 `requires` 统计缺失能力出现次数（34 份 spec，占位能力计入宿主已声明）：
+| Provider | 缺少的能力 | 声明的桌面 helper | 托管登录 profile |
+| --- | --- | --- | --- |
+| `antigravity` | `antigravity.acp.v1` | — | — |
+| `astudio` | `login.captcha.geetest.v1` | `desktop.credentials.astudio.v1` | — |
+| `autoclaw-intl` | `login.managed.v1`<br>`login.loopback.v1`<br>`login.captcha.aliyun.v1` | `desktop.credentials.autoclaw-intl.v1`<br>`desktop.refresh.autoclaw-intl.v1` | `autoclaw-intl.zai.v1` |
+| `catpaw` | `login.managed.v1`<br>`login.loopback.v1`<br>`http.catpaw-turn.v1` | `desktop.credentials.catpaw.v1` | `catpaw.passport.v1` |
+| `codar` | `login.captcha.alicom4.v1`<br>`login.sms.alicom4.v1` | `desktop.credentials.codar.v1` | — |
+| `codearts` | `http.codearts-session.v1`<br>`login.codearts.v1` | — | — |
+| `doubaowork` | `claim.doubao-tasks.v1`<br>`http.doubao-turn.v1` | `desktop.credentials.doubaowork.v1` | — |
+| `kiro` | `login.managed.v1`<br>`login.loopback.v1`<br>`credential.kiro-external-refresh.v1` | `desktop.credentials.kiro.v1`<br>`desktop.refresh.kiro.v1` | `kiro.portal.v1`、`kiro.aws.v1` |
+| `kuku` | `resources.cookie-file.v1` | `desktop.credentials.kuku.v1` | — |
+| `monkeycode` / `monkeycode-intl` | `http.managed-task.v1`<br>`crypto.monkeycode-cap.v1` | — | — |
+| `zcode` / `zcode-intl` | `verification.account.v1`<br>`verification.claim.v1` | — | — |
 
-- `login.managed.v1` / `login.loopback.v1`：各 5 家 —— 桌面受托浏览器登录与本机回调服务。
-- `login.captcha.*`：3 家 —— 阿里云 / 极验 / 阿里云短信的人机验证。
-- `verification.account.v1` / `verification.claim.v1`：2 家（`zcode`、`zcode-intl`）。
-- `crypto.monkeycode-cap.v1`、`http.*-turn.v1`、`antigravity.acp.v1`、`credit/claim` 等为单家或双家专属。
-- `native.helpers.v1` / `desktop.credentials.v1` / `desktop.launch.v1` 已用兼容占位放行，但真实流程仍需逐家移植。
+结论（按可移植性排序）：
 
-这些能力不是「宿主协议」而是「宿主替插件执行提供商私有流程」，桌面端用 Rust 一家家实现；安卓端只能提供通用协议宿主。剩余 14 家要么逐家移植主程序逻辑，要么在「账号」页用 OpenAI 兼容配置接入同类上游。
+1. **可用本机 loopback 真实实现**：`trae` 已接通（PKCE，回调即 `127.0.0.1`）；`autoclaw-intl`、`catpaw`、`kiro` 的授权段同样走 loopback，但登录后的换取/续期由桌面宿主私有实现，需要逐家移植。
+2. **需要渲染第三方人机验证**：`astudio`（极验）、`codar`（阿里云短信）、`autoclaw-intl`（阿里云滑块）。
+3. **依赖桌面本地资源**：`kuku` 读取本机浏览器 Cookie 数据库（安卓用户机器上没有那份库）。
+4. **依赖本地可执行程序或私有协议**：`antigravity`（本机 `agy` CLI 的 ACP）、`codearts`、`doubaowork`、`monkeycode`（`*-turn` / 私有加密）、`zcode`（验证码换券）。
+
+这四类都不是「补一个通用宿主方法」能解决的；安卓端要么逐家移植主程序逻辑（每家几百到上千行 Rust ↔ Kotlin），要么在「账号」页用 OpenAI 兼容配置接入同类上游。当前剧本：**21 家开箱即用（含托管登录的 `trae`）+ 4 家短信登录 + 其余按上表原因明确标注**。

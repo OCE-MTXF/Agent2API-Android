@@ -77,6 +77,8 @@ val HOST_CAPABILITIES: Set<String> = setOf(
     // 短信验证码登录：宿主把 login.sms.send/verify 转给插件 admin.action，
     // 手机号校验、冷却与 ticket 由插件自己负责（实验性，见 PluginSmsLogin）。
     "login.sms.v1",
+    "login.managed.v1",
+    "login.loopback.v1",
     // 兼容占位：安卓端没有桌面客户端的本机凭据/原生辅助流程，但声明这些能力可以让插件加载，
     // 只在真正调用「导入本机登录态」这类路径时返回明确的不支持错误（见 WasmPluginHost）。
     "native.helpers.v1",

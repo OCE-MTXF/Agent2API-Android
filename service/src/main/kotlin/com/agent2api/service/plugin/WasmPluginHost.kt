@@ -243,6 +243,27 @@ class WasmPluginSession(
             "desktop.launch.context", "desktop.launch.read" -> throw PluginCallException(
                 WireError("安卓端不支持拉起桌面客户端，请改用令牌或网页登录", code = "native_helper_unavailable"),
             )
+            "login.context" -> PluginLoginHost.context(providerId)
+            "login.input.take" -> PluginLoginHost.takeInput(providerId)
+            "login.loopback.open" -> {
+                val lease = PluginLoginHost.openLoopback(
+                    provider = providerId,
+                    profile = p.string("profile").orEmpty(),
+                    expected = p.string("expected").orEmpty(),
+                )
+                buildJsonObject {
+                    put("leaseId", lease.leaseId)
+                    put("callbackUrl", lease.callbackUrl)
+                    put("expiresAt", lease.expiresAt)
+                }
+            }
+            "login.loopback.close" -> buildJsonObject {
+                put("closed", PluginLoginHost.closeLoopback(p.string("leaseId").orEmpty()))
+            }
+            "login.step.publish" -> {
+                PluginLoginHost.publishStep(providerId, p)
+                JsonNull
+            }
             else -> throw PluginCallException(WireError("宿主不支持该能力：$method", code = "unsupported"))
         }
     }
