@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.agent2api.core.AccountRecord
 import com.agent2api.provider.ProviderConfig
 import com.agent2api.provider.openai.OpenAiCompatProvider
+import com.agent2api.service.ExtraHeaders
 import com.agent2api.service.GatewayRuntime
 import com.agent2api.service.plugin.PluginLoginCoordinator
 import com.agent2api.service.plugin.PluginAccountWriter
@@ -203,7 +204,7 @@ fun AccountsScreen() {
         ProviderDialog(
             config = null,
             onDismiss = { addingProvider = false },
-            onSave = { providerId, displayName, baseUrl, organization, enabled ->
+            onSave = { providerId, displayName, baseUrl, organization, extraHeaders, enabled ->
                 scope.launch {
                     storage.upsertProviderConfig(
                         ProviderConfig(
@@ -213,6 +214,8 @@ fun AccountsScreen() {
                             baseUrl = baseUrl.ifBlank { null },
                             settings = buildJsonObject {
                                 if (organization.isNotBlank()) put("organization", JsonPrimitive(organization))
+                                val headers = ExtraHeaders.parse(extraHeaders)
+                                if (headers.isNotEmpty()) put("extraHeaders", headers)
                             },
                         ),
                     )
@@ -227,7 +230,7 @@ fun AccountsScreen() {
         ProviderDialog(
             config = config,
             onDismiss = { editingProvider = null },
-            onSave = { providerId, displayName, baseUrl, organization, enabled ->
+            onSave = { providerId, displayName, baseUrl, organization, extraHeaders, enabled ->
                 scope.launch {
                     storage.upsertProviderConfig(
                         ProviderConfig(
@@ -237,6 +240,8 @@ fun AccountsScreen() {
                             baseUrl = baseUrl.ifBlank { null },
                             settings = buildJsonObject {
                                 if (organization.isNotBlank()) put("organization", JsonPrimitive(organization))
+                                val headers = ExtraHeaders.parse(extraHeaders)
+                                if (headers.isNotEmpty()) put("extraHeaders", headers)
                             },
                         ),
                     )
@@ -259,13 +264,23 @@ private fun JsonObject.apiKeyValue(): String =
 private fun ProviderDialog(
     config: ProviderConfig?,
     onDismiss: () -> Unit,
-    onSave: (providerId: String, displayName: String, baseUrl: String, organization: String, enabled: Boolean) -> Unit,
+    onSave: (
+        providerId: String,
+        displayName: String,
+        baseUrl: String,
+        organization: String,
+        extraHeaders: String,
+        enabled: Boolean,
+    ) -> Unit,
 ) {
     val editing = config != null
     var providerId by remember { mutableStateOf(config?.providerId ?: "") }
     var displayName by remember { mutableStateOf(config?.displayName ?: "") }
     var baseUrl by remember { mutableStateOf(config?.baseUrl ?: "") }
     var organization by remember { mutableStateOf(config?.settingString("organization") ?: "") }
+    var extraHeaders by remember {
+        mutableStateOf(ExtraHeaders.format(config?.settings?.get("extraHeaders") as? JsonObject))
+    }
     var enabled by remember { mutableStateOf(config?.enabled ?: true) }
 
     AlertDialog(
@@ -302,6 +317,14 @@ private fun ProviderDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    value = extraHeaders,
+                    onValueChange = { extraHeaders = it },
+                    label = { Text("额外请求头（每行 Name: value，如 x-api-key: sk-…）") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("启用")
                     Column(Modifier.weight(1f)) {}
@@ -311,7 +334,9 @@ private fun ProviderDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                if (providerId.isNotBlank()) onSave(providerId, displayName.trim(), baseUrl.trim(), organization.trim(), enabled)
+                if (providerId.isNotBlank()) {
+                    onSave(providerId, displayName.trim(), baseUrl.trim(), organization.trim(), extraHeaders, enabled)
+                }
             }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
