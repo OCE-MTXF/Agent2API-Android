@@ -102,3 +102,8 @@
 4. **依赖本地可执行程序或私有协议**：`antigravity`（本机 `agy` CLI 的 ACP）、`codearts`、`doubaowork`、`monkeycode`（`*-turn` / 私有加密）、`zcode`（验证码换券）。
 
 这四类都不是「补一个通用宿主方法」能解决的；安卓端要么逐家移植主程序逻辑（每家几百到上千行 Rust ↔ Kotlin），要么在「账号」页用 OpenAI 兼容配置接入同类上游。当前剧本：**20 家开箱即用 + 4 家短信登录 + 其余按上表原因明确标注**。
+
+## 插件安装入口
+
+插件页提供三条路径：粘贴 zip 地址、选择本地 zip、以及「官方发布」——它会读取 [`Agent2Builder/agent2api-providers-releases`](https://github.com/Agent2Builder/agent2api-providers-releases) 的最近发布，把 `agent2api-wasm-<providerId>-<version>-wasm32-unknown-unknown.zip` 解析成每个提供商可下载的最新版本；点「下载」复用 `PluginManager.installFromUrl`，与手动粘贴地址完全同一条链路。解析与「每个 provider 取最新」的逻辑在 `PluginReleaseCatalog`，有单测覆盖。
+
