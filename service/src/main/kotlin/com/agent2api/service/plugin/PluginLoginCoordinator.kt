@@ -111,20 +111,6 @@ class PluginLoginCoordinator(
     }
 
     private suspend fun store(providerId: String, account: JsonObject): Long {
-        val secret = (account["secret"] as? JsonObject) ?: account
-        val name = account.text("label")
-            ?: account.text("name")
-            ?: account.text("nickname")
-            ?: providerId
-        return storage.addAccount(
-            provider = providerId,
-            name = name,
-            credentials = secret,
-            priority = 0,
-            enabled = true,
-        )
+        return PluginAccountWriter.write(storage, providerId, account)
     }
-
-    private fun JsonObject.text(key: String): String? =
-        (this[key] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
 }

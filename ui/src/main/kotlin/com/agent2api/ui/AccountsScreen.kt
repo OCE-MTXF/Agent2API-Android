@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,6 +43,9 @@ import com.agent2api.provider.ProviderConfig
 import com.agent2api.provider.openai.OpenAiCompatProvider
 import com.agent2api.service.GatewayRuntime
 import com.agent2api.service.plugin.PluginLoginCoordinator
+import com.agent2api.service.plugin.PluginAccountWriter
+import com.agent2api.service.plugin.PluginManagerInvoker
+import com.agent2api.service.plugin.PluginSmsLogin
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -71,6 +75,9 @@ fun AccountsScreen() {
     }
 
     val pluginProviders by GatewayRuntime.plugins().providers.collectAsState()
+    val smsProviders = remember(pluginProviders) {
+        pluginProviders.filter { "login.sms.v1" in it.capabilities }.map { it.id }.toSet()
+    }
     val providerIds = remember(configs, pluginProviders) {
         (pluginProviders.map { it.id } + configs.map { it.providerId } + BUILTIN_PROVIDER_ID).distinct()
     }
@@ -141,6 +148,12 @@ fun AccountsScreen() {
             providers = providerIds,
             pluginProviders = remember(pluginProviders) { pluginProviders.map { it.id }.toSet() },
             pluginLogin = PluginLoginCoordinator(GatewayRuntime.plugins(), storage),
+            pluginSmsProviders = smsProviders,
+            onSmsAccount = { pid, account ->
+                PluginAccountWriter.write(storage, pid, account)
+                version++
+                Unit
+            },
             onSaved = {
                 adding = false
                 version++
@@ -168,6 +181,8 @@ fun AccountsScreen() {
             providers = providerIds,
             pluginProviders = emptySet(),
             pluginLogin = null,
+            pluginSmsProviders = emptySet(),
+            onSmsAccount = { _, _ -> },
             onSaved = { editing = null },
             onDismiss = { editing = null },
             onSave = { name, _, priority, apiKey, enabled ->
@@ -327,6 +342,8 @@ private fun AccountDialog(
     providers: List<String>,
     pluginProviders: Set<String>,
     pluginLogin: PluginLoginCoordinator?,
+    pluginSmsProviders: Set<String>,
+    onSmsAccount: suspend (provider: String, account: JsonObject) -> Unit,
     onSaved: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (name: String, provider: String, priority: Int, apiKey: String, enabled: Boolean) -> Unit,
@@ -341,8 +358,18 @@ private fun AccountDialog(
     var pluginStatus by remember { mutableStateOf<String?>(null) }
     var pluginError by remember { mutableStateOf<String?>(null) }
     var pluginSession by remember { mutableStateOf<PluginLoginCoordinator.Interaction?>(null) }
+    var smsOpen by remember { mutableStateOf(false) }
+    var smsCountry by remember { mutableStateOf("+86") }
+    var smsPhone by remember { mutableStateOf("") }
+    var smsCode by remember { mutableStateOf("") }
+    var smsTicket by remember { mutableStateOf<JsonElement?>(null) }
+    var smsSent by remember { mutableStateOf(false) }
+    var smsBusy by remember { mutableStateOf(false) }
+    var smsStatus by remember { mutableStateOf<String?>(null) }
+    var smsError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val smsLogin = remember { PluginSmsLogin(PluginManagerInvoker(GatewayRuntime.plugins())) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -463,6 +490,133 @@ private fun AccountDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
+                    }
+                }
+                if (account == null && provider in pluginSmsProviders) {
+                    if (!smsOpen) {
+                        TextButton(onClick = {
+                            smsOpen = true
+                            smsError = null
+                            smsStatus = null
+                        }) { Text("短信验证码登录（实验）") }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = smsCountry,
+                                    onValueChange = { smsCountry = it.filter { ch -> ch.isDigit() || ch == '+' } },
+                                    label = { Text("国家码") },
+                                    singleLine = true,
+                                    modifier = Modifier.width(110.dp),
+                                )
+                                Column(Modifier.weight(1f)) {}
+                                OutlinedTextField(
+                                    value = smsPhone,
+                                    onValueChange = { smsPhone = it.filter { ch -> ch.isDigit() } },
+                                    label = { Text("手机号") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            OutlinedTextField(
+                                value = smsCode,
+                                onValueChange = { smsCode = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("验证码") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(
+                                    enabled = !smsBusy && smsPhone.isNotBlank(),
+                                    onClick = {
+                                        smsBusy = true
+                                        smsError = null
+                                        smsStatus = "正在发送验证码…"
+                                        scope.launch {
+                                            try {
+                                                when (
+                                                    val result = smsLogin.send(
+                                                        target = PluginSmsLogin.Target(provider),
+                                                        phone = smsPhone.trim(),
+                                                        countryCode = smsCountry.trim(),
+                                                        ticket = smsTicket,
+                                                    )
+                                                ) {
+                                                    is PluginSmsLogin.Result.Sent -> {
+                                                        smsTicket = result.ticket
+                                                        smsSent = true
+                                                        smsStatus = "验证码已发送，请输入后登录"
+                                                    }
+                                                    is PluginSmsLogin.Result.Done -> {
+                                                        smsStatus = "已直接登录，正在保存…"
+                                                        onSmsAccount(provider, result.account)
+                                                        onSaved()
+                                                    }
+                                                    is PluginSmsLogin.Result.Challenge -> smsError =
+                                                        "插件要求先完成人机验证，暂不支持：${result.challenge.toString().take(120)}"
+                                                    is PluginSmsLogin.Result.Failed -> smsError = result.message
+                                                }
+                                            } catch (error: Throwable) {
+                                                smsError = error.message ?: "发送验证码失败"
+                                            } finally {
+                                                smsBusy = false
+                                            }
+                                        }
+                                    },
+                                ) { Text("发送验证码") }
+                                Column(Modifier.weight(1f)) {}
+                                Button(
+                                    enabled = !smsBusy && smsSent && smsCode.isNotBlank(),
+                                    onClick = {
+                                        smsBusy = true
+                                        smsError = null
+                                        smsStatus = "正在校验验证码…"
+                                        scope.launch {
+                                            try {
+                                                when (
+                                                    val result = smsLogin.verify(
+                                                        target = PluginSmsLogin.Target(provider),
+                                                        phone = smsPhone.trim(),
+                                                        countryCode = smsCountry.trim(),
+                                                        code = smsCode.trim(),
+                                                        ticket = smsTicket,
+                                                    )
+                                                ) {
+                                                    is PluginSmsLogin.Result.Done -> {
+                                                        smsStatus = "登录成功，正在保存…"
+                                                        onSmsAccount(provider, result.account)
+                                                        onSaved()
+                                                    }
+                                                    is PluginSmsLogin.Result.Challenge -> smsError =
+                                                        "插件要求先完成人机验证，暂不支持：${result.challenge.toString().take(120)}"
+                                                    is PluginSmsLogin.Result.Failed -> smsError = result.message
+                                                    is PluginSmsLogin.Result.Sent -> smsStatus = "验证码已重新发送"
+                                                }
+                                            } catch (error: Throwable) {
+                                                smsError = error.message ?: "校验验证码失败"
+                                            } finally {
+                                                smsBusy = false
+                                            }
+                                        }
+                                    },
+                                ) { Text("登录") }
+                            }
+                            smsStatus?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            smsError?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            TextButton(onClick = { smsOpen = false }) { Text("收起") }
+                        }
                     }
                 }
             }
