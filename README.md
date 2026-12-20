@@ -79,8 +79,9 @@ gradle :gateway-core:test :provider-api:test :provider-openai-compat:test :gatew
 - 托管登录（`login.managed.v1`）与本机回环回调（`login.loopback.v1`）已实现，手机浏览器授权后由宿主把回调交给插件；
   Kiro 的两阶段 PKCE 登录（`login.kiro.exchange`）已移植，授权链接的 state/PKCE 与兑换正文字段都会校验，
   门户回调选择登录方式后由 `login.loopback.kiro.advance` 换一个新端口、新 state 的 AWS 阶段租约继续授权。
-- Kiro 插件还声明 `credential.kiro-external-refresh.v1`（外部 IdP 续期：宿主拿账号里的 endpoint/clientId/refresh
-  直接做 token 交换，并带一次性 stamp 防重复消费），安卓端尚未实现，该插件仍会因缺少能力被拦下。
+- Kiro 的外部 IdP 续期（`credential.kiro-external-refresh.v1`）已实现：宿主只用账号里保存的 token 端点、
+  clientId、refresh 做 `refresh_token` 交换（https:443、不跟随重定向、响应限 128 KiB），
+  并用一次性 stamp 防止在插件未落盘时重复消费；该插件的 `requires` 目前已全部满足。
 - WASM 插件里的 `native.call` 特权能力（例如需要宿主实现专属回合的上游）尚未实现。
 - 真机验证以雷电模拟器（Android 9）为主，更高版本未做全量回归。
 

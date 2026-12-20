@@ -282,8 +282,67 @@ class WasmPluginSession(
                 PluginLoginHost.publishStep(providerId, p)
                 JsonNull
             }
+            // credential.kiro-external-refresh.v1：外部 IdP 账号续期由宿主代跑（与桌面端一致）。
+            "credential.kiro.external.refresh" -> externalRefresh(p)
             else -> throw PluginCallException(WireError("宿主不支持该能力：$method", code = "unsupported"))
         }
+    }
+
+    /**
+     * 外部 IdP 续期：只接受 kiro 账号里已保存的端点与材料，一次性 stamp 防止在插件未落盘时重复消费。
+     *
+     * 与桌面端的差别：桌面把 stamp 存进插件状态并等插件结算（settle）后清除；安卓在下次调用时
+     * 对比账号里的 refresh 是否已更新来判定「上次结果已确认」，未更新则拒绝再次续期。
+     */
+    private fun externalRefresh(p: JsonObject): JsonElement {
+        if (providerId != "kiro" || p.isNotEmpty()) throw PluginCallException(WireError("外部续期参数无效"))
+        val secret = account?.credentials as? JsonObject
+            ?: throw PluginCallException(WireError("账号凭据缺失"))
+        if (secret.string("method") != "external-idp") {
+            throw PluginCallException(WireError("账号不是外部 IdP 登录，无需宿主续期"))
+        }
+        val endpoint = KiroExternalRefresh.endpointOf(secret)
+            ?: throw PluginCallException(WireError("外部续期端点无效"))
+        val refresh = KiroExternalRefresh.text(secret, listOf("refresh", "refreshToken", "refresh_token"))
+        val stamp = KiroExternalRefresh.stampOf(endpoint, refresh)
+        val previous = stampRecord()
+        if (previous != null && previous.stamp == stamp && previous.refresh == refresh) {
+            throw PluginCallException(
+                WireError(
+                    "上次外部授权续期结果未确认，请重新登录；不会重复消费原凭据",
+                    code = "kiro_external_refresh_unconfirmed",
+                ),
+            )
+        }
+        writeStamp(stamp, refresh)
+        val result = KiroExternalRefresh.exchange(client, secret)
+        return buildJsonObject {
+            put("accessToken", result.accessToken)
+            put("refreshToken", result.refreshToken)
+            if (result.expiresAt != null) put("expiresAt", result.expiresAt) else put("expiresAt", JsonNull)
+        }
+    }
+
+    private data class RefreshStamp(val stamp: String, val refresh: String)
+
+    private fun stampKey() = "plugin.host.kiro.stamp.$accountId"
+
+    private fun stampRecord(): RefreshStamp? {
+        val raw = setting(stampKey()) ?: return null
+        val value = runCatching {
+            com.agent2api.core.GatewayJson.parseToJsonElement(raw) as? JsonObject
+        }.getOrNull() ?: return null
+        return RefreshStamp(value.string("stamp").orEmpty(), value.string("refresh").orEmpty())
+    }
+
+    private fun writeStamp(stamp: String, refresh: String) {
+        putSetting(
+            stampKey(),
+            buildJsonObject {
+                put("stamp", stamp)
+                put("refresh", refresh)
+            }.toString(),
+        )
     }
 
     private fun accountJson(): JsonElement {

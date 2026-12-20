@@ -40,7 +40,12 @@ class ManifestTest {
 
     @Test
     fun desktopOnlyCapabilitiesAreDeclaredAsCompatibilityShims() {
-        val shim = WasmSpec(1, listOf("native.helpers.v1", "desktop.credentials.v1", "desktop.launch.v1"), emptyList(), emptyList())
+        val shim = WasmSpec(
+            1,
+            listOf("native.helpers.v1", "desktop.credentials.v1", "desktop.launch.v1", "credential.kiro-external-refresh.v1"),
+            emptyList(),
+            emptyList(),
+        )
         assertTrue(shim.missingCapabilities().isEmpty())
 
         val unsupported = WasmSpec(
