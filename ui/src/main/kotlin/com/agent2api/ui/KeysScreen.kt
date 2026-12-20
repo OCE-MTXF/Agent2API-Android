@@ -53,6 +53,7 @@ fun KeysScreen() {
     val scope = rememberCoroutineScope()
     var keys by remember { mutableStateOf<List<ApiKeyRecord>>(emptyList()) }
     var keyUsage by remember { mutableStateOf<Map<Long, ModelUsage>>(emptyMap()) }
+    var lastUsed by remember { mutableStateOf<Map<Long, Long>>(emptyMap()) }
     var version by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ApiKeyRecord?>(null) }
@@ -63,7 +64,11 @@ fun KeysScreen() {
         runCatching { storage.refresh() }
             .onFailure { error = "ËØªÂèñÂ§±Ë¥•Ôºö${it.message ?: it.javaClass.simpleName}" }
         keys = storage.listApiKeys()
-        keyUsage = usageByKey(storage.recentLogs(200))
+        val logs = storage.recentLogs(200)
+        keyUsage = usageByKey(logs)
+        lastUsed = logs.filter { it.apiKeyId > 0 }
+            .groupBy { it.apiKeyId }
+            .mapValues { (_, rows) -> rows.maxOf { it.tsMs } }
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -114,6 +119,11 @@ fun KeysScreen() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    Text(
+                        lastUsed[key.id]?.let { "ÊúÄËøë‰ΩøÁî®Ôºö${formatTimestamp(it)}" } ?: "Â∞öÊú™‰ΩøÁî®",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Switch(
                             checked = key.enabled,
@@ -288,31 +298,31 @@ private fun EditKeyDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("±‡º≠Õ¯πÿ Key") },
+        title = { Text("ÁºñËæëÁΩëÂÖ≥ Key") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("√˚≥∆") },
+                    label = { Text("ÂêçÁß∞") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = scopeText,
                     onValueChange = { scopeText = it },
-                    label = { Text("‘ –Ìµƒƒ£–Õ£®∂∫∫≈∑÷∏Ù£¨¡Ùø’=»´≤ø£©") },
+                    label = { Text("ÂÖÅËÆ∏ÁöÑÊ®°ÂûãÔºàÈÄóÂè∑ÂàÜÈöîÔºåÁïôÁ©∫=ÂÖ®ÈÉ®Ôºâ") },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = days,
                     onValueChange = { days = it.filter { c -> c.isDigit() }.take(4) },
-                    label = { Text("÷ÿ÷√”––ß∆⁄£®ÃÏ£¨¡Ùø’=≤ª±‰£¨0=”¿≤ªπ˝∆⁄£©") },
+                    label = { Text("ÈáçÁΩÆÊúâÊïàÊúüÔºàÂ§©ÔºåÁïôÁ©∫=‰∏çÂèòÔºå0=Ê∞∏‰∏çËøáÊúüÔºâ") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "µ±«∞µΩ∆⁄£∫" + (key.expiresAt?.let { formatTimestamp(it) } ?: "”¿≤ªπ˝∆⁄"),
+                    "ÂΩìÂâçÂà∞ÊúüÔºö" + (key.expiresAt?.let { formatTimestamp(it) } ?: "Ê∞∏‰∏çËøáÊúü"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -321,8 +331,8 @@ private fun EditKeyDialog(
         confirmButton = {
             TextButton(onClick = {
                 onSave(name.trim(), scopeText, days.toLongOrNull()?.takeIf { it >= 0 })
-            }) { Text("±£¥Ê") }
+            }) { Text("‰øùÂ≠ò") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("»°œ˚") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("ÂèñÊ∂à") } },
     )
 }

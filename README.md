@@ -1,62 +1,84 @@
 # Agent2API for Android
 
-把桌面端 Agent2API �?*网关内核**搬到 Android：本机跑一�?OpenAI 兼容�?HTTP 网关�?用多账号轮转把请求转发到上游，并提供账号 / 模型映射 / 网关 Key / 日志 / 设置的手机界面�?
-> 复用协议与路由语义，�?*移植了提供商 WASM 插件宿主**（Chicory，纯 JVM 解释执行）；
-> 插件页可导入桌面端同一�?`agent2api-wasm-<id>.wasm` 包，�?manifest 能力在安卓上直接运行�?> 桌面端专属能力（本地凭证/钥匙串、拉起桌面程序、受托浏览器登录等）无法提供�?> 具体到每家提供商的缺口见 [docs/plugin-support.md](docs/plugin-support.md)�?
-## 模块
+把桌面端 Agent2API 的**网关内核**搬到 Android：本机跑一个 OpenAI / Anthropic / Responses 兼容的 HTTP 网关，
+用多账号轮转把请求转发到上游，并保留桌面版的供应商插件能力。
 
-| 模块 | 说明 |
-| --- | --- |
-| `gateway-core` | �?Kotlin/JVM：错误协议、模型目录与路由、SSE 编码、协议转换（�?Android 依赖�?|
-| `provider-api` | 上游适配契约（`ProviderAdapter` / `ProviderConfig` / `ProviderChunk`…，对应桌面端的 Provider 插件接口�?|
-| `provider-openai-compat` | OpenAI 兼容上游实现（Chat Completions、SSE、错误分类、冷却判定），每个上游配置一个实�?|
-| `gateway-http` | Ktor 服务端（CIO）：`/v1/chat/completions`、`/v1/models`、`/v1/messages`、`/v1/count_tokens`、`/v1/responses`、CORS、鉴�?|
-| `data` | Room 持久化（账号 / 网关 Key / Provider 配置 / 模型映射 / 请求日志 / 统计 / 设置�? Keystore AES-GCM 加密 |
-| `service` | 前台服务（`specialUse`）：装配依赖、启�?Ktor、通知与停止按钮、WakeLock / WifiLock、开机自启、云端统计上报循�?|
-| `work` | WorkManager 日维护：日志清理、网�?Key 到期提醒 |
-| `ui` | Compose Material3 界面（网�?/ 账号与上�?/ 模型 / 密钥 / 日志 / 设置�?|
-| `app` | 壳工程：Application、MainActivity、清单合�?|
+## 这是什么
 
-## 构建
+- 手机端直接承载网关：前台服务 + 本地 HTTP 服务（默认 `0.0.0.0:3065`），同一局域网的其他设备都能调用。
+- 四种入口协议：`POST /v1/chat/completions`、`POST /anthropic/v1/messages`、`POST /v1/responses`、`POST /v1/messages/count_tokens`。
+- 上游协议可选 OpenAI Chat / OpenAI Responses / Anthropic Messages，按供应商配置切换，并在必要时做协议互转。
+- 账号、网关 Key、模型绑定、请求日志全部落 SQLite，密钥用 Android Keystore 派生的 AES-GCM 加密。
 
-需�?JDK 17 �?Android SDK（compileSdk 35，minSdk 26 / targetSdk 35）。仓库内未提�?`local.properties`�?用环境变量指�?SDK；Gradle Wrapper 已一并提交，首次执行会自动下�?Gradle 8.11.1�?
+## 功能一览
+
+- **仪表盘**：网关起停、OpenAI / Anthropic 兼容地址（一键复制）、今日请求与 token、近 7 天趋势、按模型 / 上游用量、导出 CSV。
+- **账号**：OpenAI 兼容账号（名称 / 上游地址 / 协议 / 附加请求头 / 优先级），以及 WASM 插件账号；支持启用停用、优先级调整、连通性测试、余额额度查询。
+- **插件**：内置官方插件目录与发布包下载，可安装本地 zip / 插件源；提供托管登录、短信登录、交互式登录等账号接入流程。
+- **模型**：模型绑定（对外模型名 → 上游模型）、默认模型、按模型的近 200 条请求用量。
+- **网关 Key**：名称 / 模型白名单 / 到期时间的创建与编辑，最近使用时间，启用停用与删除。
+- **日志**：按模型 / 上游 / Key 过滤、只看失败、展开单条详情（请求 ID、状态码、尝试次数、耗时）、一键清空。
+- **设置**：监听地址与端口、开机自启、请求日志保留策略、用量上报、配置备份导出与恢复。
+
+## 快速开始（构建）
+
 ```powershell
-$env:JAVA_HOME = 'C:\Program Files\Java\jdk-17.0.4'
-$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-.\gradlew.bat :app:assembleDebug          # macOS / Linux: ./gradlew :app:assembleDebug
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-17.0.4"
+$env:ANDROID_HOME = "C:\Users\<you>\AppData\Local\Android\Sdk"
+gradle :app:assembleDebug
 ```
 
-产物：`android/app/build/outputs/apk/debug/app-debug.apk`�?
-首次构建需要联网拉取依赖（Compose / Ktor / Room / JUnit 等）�?Gradle 8.11.1、AGP 8.7.3、Kotlin 2.1.0 均已通过编译与打包验证�?
+产物：`app/build/outputs/apk/debug/app-debug.apk`（约 13 MB）。安装后在「仪表盘 → 启动」拉起网关，
+再在「账号」里添加账号或安装供应商插件。
+
+## 协议支持
+
+| 入口 | 路径 | 说明 |
+| --- | --- | --- |
+| OpenAI Chat | `POST /v1/chat/completions` | 含流式 `stream: true` |
+| OpenAI Responses | `POST /v1/responses` | 含流式事件与 `previous_response_id` 会话续写 |
+| Anthropic Messages | `POST /anthropic/v1/messages` | 含 `anthropic-version` 校验 |
+| 计数 | `POST /v1/messages/count_tokens` | 估算 token 数 |
+| 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
+| 健康检查 | `GET /healthz` | 免鉴权 |
+
+鉴权支持 `Authorization: Bearer <key>`、`x-api-key` 与 `?key=`，与桌面版一致。
+
+## 插件兼容
+
+Android 端用 [Chicory](https://github.com/dylibso/chicory) 在 JVM 内运行桌面版的 WASM 供应商插件，
+宿主实现 `agent2api.call/read`、`http.*`、`store.*`、`settings.*`、`state.*`、`stream.*`、`lock.*` 等接口。
+插件安装后即可像内置供应商一样添加账号并转发请求。兼容性矩阵见 [docs/plugin-support.md](docs/plugin-support.md)。
+
+## 目录结构
+
+| 模块 | 职责 |
+| --- | --- |
+| `gateway-core` | 模型解析、路由、冷却、错误体、响应编码 |
+| `provider-api` | 供应商契约（元数据、能力、请求计划、流块） |
+| `provider-openai-compat` | OpenAI Chat / Responses / Anthropic 上游适配 |
+| `gateway-http` | Ktor 服务与路由、SSE、鉴权、请求管线 |
+| `provider-wasm` | WASM 运行时与插件包解析（Chicory） |
+| `data` | Room 数据库、Keystore 密钥封装、存储门面 |
+| `service` | 前台服务、运行时装配、插件宿主与登录协调、备份与用量上报 |
+| `work` | WorkManager 后台任务 |
+| `ui` | Jetpack Compose 界面 |
+| `app` | 应用入口与依赖装配 |
+
 ## 测试
 
 ```powershell
-.\gradlew.bat :gateway-core:test :gateway-http:test :provider-openai-compat:test
-.\gradlew.bat :service:testDebugUnitTest
+gradle :gateway-core:test :provider-api:test :provider-openai-compat:test :gateway-http:test :data:test :service:test :provider-wasm:test
 ```
 
-�?60 例，全部通过�?
-- 网关核心 18 例：协议转换金标准（Responses/Anthropic �?Chat、工具调用、count_tokens 估算）、错误协议形状、选路排序、冷却按上游真名隔离、冷却上限与过期、模型解析与 Key 名单�?- 网关 HTTP 表面 9 例：鉴权、CORS、SSE、Anthropic 视图、count_tokens�?04/501�?- 转发流水�?10 例：429 冷却换号�?01 刷新重试、致命错误直通、内容拦截不重试、全冷却 429、流式分块、客户端断开取消、缺�?model 补写、按模型绑定�?Provider�?- 真端口冒�?2 例：CIO 实际绑定随机端口，走真实 TCP 验证 `/health`、匿名列表�?01、非流式、SSE、`/v1/messages`、count_tokens �?`/v1/responses`（含 SSE 事件序列）；
-- OpenAI provider 15 例：URL 归一、请求改写、SSE 增量、错误分类、`[DONE]`、重试改写等�?- service 6 例：�?Provider 注册表（按配置创�?/ 复用 / 未知 id / �?id）与云端上报正文口径�?
-## 使用
+单测覆盖协议互转、路由与冷却、SSE 编码、鉴权、存储与插件包解析等。
 
-1. 打开 App →「网关」→「启动」，首次会请求通知权限；前台通知常驻，可一键停止�?2. 「账号」页先建**上游配置**（Id、显示名、Base URL、可�?Organization、可选「额外请求头」，默认一�?   `openai` 配置指向 `https://api.openai.com/v1`），再给每个上游加账�?API Key。第三方端点如果不是
-   `Authorization: Bearer`，在「额外请求头」里�?`Name: value` 逐行写（�?`x-api-key: sk-…`），会原样附加到上游请求�?   「上游协议」可�?*OpenAI 兼容*（默认，`/v1/chat/completions`）�?Anthropic 兼容*（`/v1/messages`�?   �?*Responses 兼容*（`/v1/responses`），后两者自动改写请求体并翻�?SSE / JSON 响应�?   Base URL 分别形如 `https://api.anthropic.com`、`https://api.openai.com/v1`�?3. 「模型」建对外模型�?�?上游模型名的映射，绑定到某个上游配置，并设置默认模型�?   转发时按绑定的配置取账号，账号间按优先级轮转�?29/401 会按源端语义冷却或刷新重试�?4. 「密钥」创建网�?API Key（只在创建时展示一次，可限模型名单与有效期）�?5. 客户端把 Base URL 指向 `http://127.0.0.1:<端口>/v1`，API Key 填上一步的值；
-   需要手机与电脑同网时，在「设置」打开「允许局域网访问」，�?`http://<手机IP>:<端口>/v1`�?6. 「设�?�?云端统计」填上报地址（可�?Token 与间隔），网关启动期间按间隔 POST 每日请求量与 token 汇总；
-   「立即上报」可手动触发，结果显示在按钮下方�?
-默认端口 3065（与桌面端一致），监�?`127.0.0.1`；日志保留天数与 SSE 心跳（默�?15 秒）在「设置」里改�?
-## 与桌面端的差�?
-- **WASM 提供商插件可原样运行**：`provider-wasm` �?Chicory 解释执行 wasm32 插件，实�?  `agent2api.call` / `agent2api.read` 宿主 ABI �?`a2a_*` 导出；`service` 提供 `http.*`、`store.*`�?  `settings.*`、`catalog.*`、`log`、`resource.*` �?`runtime.*` 等宿主方法。插件页可导�?wasm 包�?  导入 zip、下载官方发布包、自检，并把插件声明的 provider 自动注册为账号页可选的提供商�?声明 `login.interaction.v1` 的插件还可在账号对话框里用「插件登录」完成网页授权或声明式表单登录；
-声明 `login.sms.v1` 的插件（`autoclaw`、`loomy`）额外支持「短信验证码登录（实验）」；
-声明 `login.managed.v1` / `login.loopback.v1` 的插件（`trae`、`kiro` 等）需要这�?Provider 自己的原生换�?helper
-（如 `login.trae.context.prepare` / `login.trae.exchange`），安卓端没有这批主程序私有实现，因此按缺口标注�?  宿主�?manifest 能力清单与缺口矩阵见 [docs/plugin-support.md](docs/plugin-support.md)�?- **原生替代路径仍然保留**：「账号」页仍可建任�?OpenAI 兼容上游配置（`OpenAiCompatProvider`），
-  模型映射绑定到具体配置；没有可用 WASM 插件的提供商可走这条路径�?- **账号「测试」双路径**：有上游配置的账号请求该上游�?`/models`；插件提供商的账号让插件跑一�?  `models.list`，返回模型列表即视为可用；失败信息直接显示插件返回的错误�?- **用量采集插件** �?「设�?�?云端统计」，按固�?JSON 口径主动 POST 到用户配置的地址�?- **定时任务插件** �?内置�?WorkManager 日维护（日志清理、网�?Key 到期提醒）与前台服务自启�?- **`/v1/responses` 为单�?HTTP 实现**：源端是 WebSocket 双向协议（用�?Responses 原生会话），
-  Android 按无状�?HTTP 语义实现——请求态转 Chat 转发，响应侧产出 `response` 对象
-  （`output_text` / `output`）或完整 SSE 事件序列（`response.created` �?`output_text.delta` �?`completed`），
-  并支�?`/v1/responses/count_tokens`。不支持的字段（`previous_response_id`、`store` 等）按无状态处理�?- **统计口径**：本�?Room 记录请求�?/ 成功�?/ token 汇总，云端上报只发每日聚合，不发请求明细�?- **报表导出**：首页「报表导出」把最�?1000 条请求明�?+ �?30 天汇总写�?CSV，存到应用外部目�?  `exports/` 并经系统分享面板打开（`FileProvider`，无需存储权限）�?- **模型用量**：模型页每条映射下方显示�?200 条请求的调用次数 / tokens / 成功率，便于判断哪个
-  上游映射真正在用�?- **�?Key 出报�?*：请求日志记录调用方 Key（`apiKeyId`），Key 页每�?Key 显示�?200 条请求的
-  次数 / tokens / 成功率；数据库升级到 v2（`request_logs` 加两列，自带迁移，不丢历史数据）�?- **日志可按模型 / 上游 / Key 过滤**，并可只看失败；每条日志可展开详情（请�?ID、状态码、尝试次数、耗时等）�?  账号行同样显示近 200 条请求的用量概况�?- **配置备份 / 恢复**：一键导出账号（含凭据）、网�?Key（含明文令牌）、Provider 配置、模型映射与关键设置
-  为一�?JSON，换�?/ 重装后导入；账号�?Key 按名称或令牌去重，不覆盖已有数据（备份文件含敏感信息，需自行保管）�?- **进程内运�?*：网关与界面同进程；系统回收后依�?START_STICKY 与开机自启恢复，不做独立子进程�?- **设备侧验证范�?*：已�?Android 模拟器（Android 9，雷电）上跑通安装、密�?账号创建、前台服务启动，
-  以及 `adb forward` 后的 `/health`、匿�?`/v1/models`、带 Key 的鉴权通过路径与无 Key �?401�?  Doze、厂商后台限制、长时间 SSE 长连接等场景仍需在更多真机上回归�?
-## 许可�?
-本目录代码随仓库�?[LICENSE](../LICENSE) �?**AGPL-3.0** 授权�?
+## 已知限制
+
+- 插件中依赖桌面子系统（浏览器登录、统一下载器、原生 helper）的能力暂不可用，界面会明确提示缺少哪些能力。
+- WASM 插件里的 `native.call` 特权能力（例如需要宿主实现专属回合的上游）尚未实现。
+- 真机验证以雷电模拟器（Android 9）为主，更高版本未做全量回归。
+
+## 许可
+
+与上游项目一致。
