@@ -33,6 +33,7 @@ fun LogsScreen() {
     var daily by remember { mutableStateOf<List<RequestDailyEntity>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var onlyFailed by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var version by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(version) {
@@ -96,6 +97,7 @@ fun LogsScreen() {
 
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(visible, key = { it.id }) { log ->
+                val open = log.id in expanded
                 SectionCard(
                     title = "${log.model} · ${log.protocol}",
                     subtitle = buildString {
@@ -112,7 +114,14 @@ fun LogsScreen() {
                         append(log.durationMs)
                         append("ms")
                     },
-                    trailing = { Badge(if (log.success) "OK" else "${log.status}", positive = log.success) },
+                    trailing = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Badge(if (log.success) "OK" else "${log.status}", positive = log.success)
+                            OutlinedButton(onClick = {
+                                expanded = if (open) expanded - log.id else expanded + log.id
+                            }) { Text(if (open) "收起" else "详情") }
+                        }
+                    },
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -127,6 +136,22 @@ fun LogsScreen() {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
+                    }
+                    if (open) {
+                        KeyValueRow("请求 ID", log.requestId)
+                        KeyValueRow("协议", if (log.stream) "${log.protocol}（流式）" else log.protocol)
+                        KeyValueRow("上游 / 账号", "${log.provider} / #${log.accountId}")
+                        KeyValueRow("网关 Key", if (log.apiKeyName.isBlank()) "#${log.apiKeyId}" else "${log.apiKeyName}（#${log.apiKeyId}）")
+                        KeyValueRow("状态码 / 尝试", "${log.status} / ${log.attempts} 次")
+                        KeyValueRow("tokens", "输入 ${log.promptTokens} · 输出 ${log.completionTokens} · 合计 ${log.totalTokens}")
+                        KeyValueRow("耗时", "${log.durationMs}ms")
+                        KeyValueRow("时间", formatTimestamp(log.tsMs))
+                        if (log.errorType != null) {
+                            KeyValueRow("错误类型", log.errorType ?: "")
+                        }
+                        if (!log.errorMessage.isNullOrBlank()) {
+                            KeyValueRow("错误详情", log.errorMessage.orEmpty())
+                        }
                     }
                 }
             }
