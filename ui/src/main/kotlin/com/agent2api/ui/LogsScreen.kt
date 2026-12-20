@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
@@ -19,12 +21,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.agent2api.data.store.RequestDailyEntity
 import com.agent2api.data.store.RequestLogEntity
+import kotlinx.coroutines.launch
 
 @Composable
 fun LogsScreen() {
@@ -34,6 +38,8 @@ fun LogsScreen() {
     var query by remember { mutableStateOf("") }
     var onlyFailed by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var version by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(version) {
@@ -45,7 +51,12 @@ fun LogsScreen() {
         SectionCard(
             title = "近 7 天",
             subtitle = "点击刷新读取最新日志（服务运行中持续写入）",
-            trailing = { OutlinedButton(onClick = { version++ }) { Text("刷新") } },
+            trailing = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { version++ }) { Text("刷新") }
+                    TextButton(onClick = { confirmClear = true }) { Text("清空日志") }
+                }
+            },
         ) {
             if (daily.isEmpty()) {
                 Text("暂无统计", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -56,6 +67,24 @@ fun LogsScreen() {
                     "${day.requests} 次 / ${day.success} 成功 / ${day.totalTokens} tokens",
                 )
             }
+        }
+
+        if (confirmClear) {
+            AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text("清空请求日志？") },
+                text = { Text("将删除本机保存的全部请求日志与按日统计，无法恢复。") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmClear = false
+                        scope.launch {
+                            runCatching { storage.prune(System.currentTimeMillis() + 1_000, 0) }
+                            version++
+                        }
+                    }) { Text("清空") }
+                },
+                dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+            )
         }
 
         OutlinedTextField(
