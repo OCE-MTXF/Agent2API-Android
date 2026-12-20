@@ -159,6 +159,14 @@ fun AccountsScreen() {
                     )
                 },
                 onProbe = { AccountProbe.run(storage, account, runCatching { GatewayRuntime.plugins() }.getOrNull()) },
+                onChat = { model ->
+                    AccountProbe.chat(
+                        storage,
+                        account,
+                        model,
+                        runCatching { GatewayRuntime.plugins() }.getOrNull(),
+                    )
+                },
                 onDelete = {
                     scope.launch {
                         storage.deleteAccount(account.id)
@@ -398,11 +406,13 @@ private fun AccountRow(
     onEdit: () -> Unit,
     onUsage: suspend () -> kotlinx.serialization.json.JsonElement,
     onProbe: suspend () -> com.agent2api.provider.ValidationResult,
+    onChat: suspend (String) -> com.agent2api.provider.ValidationResult,
     onDelete: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var probing by remember { mutableStateOf(false) }
     var probe by remember { mutableStateOf<com.agent2api.provider.ValidationResult?>(null) }
+    var chatOpen by remember { mutableStateOf(false) }
     var quotaRows by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var quotaStatus by remember { mutableStateOf<String?>(null) }
     var loadingQuota by remember { mutableStateOf(false) }
@@ -434,6 +444,7 @@ private fun AccountRow(
                     },
                 ) { Text(if (probing) "测试中…" else "测试") }
                 TextButton(onClick = onDelete) { Text("删除") }
+                OutlinedButton(onClick = { chatOpen = true }) { Text("试聊") }
                 TextButton(
                     enabled = !loadingQuota,
                     onClick = {
@@ -466,6 +477,13 @@ private fun AccountRow(
                     text = (if (result.ok) "✓ " else "✗ ") + (result.message ?: if (result.ok) "可用" else "不可用"),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (result.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
+            }
+            if (chatOpen) {
+                ChatProbeDialog(
+                    accountName = account.name,
+                    onDismiss = { chatOpen = false },
+                    onSend = onChat,
                 )
             }
         }
@@ -887,3 +905,57 @@ private fun quotaOf(element: kotlinx.serialization.json.JsonElement): List<Pair<
 
 private fun kotlinx.serialization.json.JsonElement.plainText(): String =
     (this as? kotlinx.serialization.json.JsonPrimitive)?.content ?: toString()
+
+@Composable
+private fun ChatProbeDialog(
+    accountName: String,
+    onDismiss: () -> Unit,
+    onSend: suspend (String) -> com.agent2api.provider.ValidationResult,
+) {
+    val scope = rememberCoroutineScope()
+    var model by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<com.agent2api.provider.ValidationResult?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("试聊：$accountName") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = { model = it },
+                    label = { Text("模型名（上游真实模型，例如 gpt-4o-mini）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "会用该账号发一条 ping，验证从适配器到上游的完整链路。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                result?.let {
+                    Text(
+                        (if (it.ok) "✓ " else "✗ ") + (it.message ?: if (it.ok) "成功" else "失败"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (it.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        result = runCatching { onSend(model) }
+                            .getOrElse { com.agent2api.provider.ValidationResult(false, "测试失败：${it.message}") }
+                        busy = false
+                    }
+                },
+            ) { Text(if (busy) "发送中…" else "发送") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
