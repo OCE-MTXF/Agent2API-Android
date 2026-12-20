@@ -2,9 +2,9 @@
 
 安卓版与桌面端共用同一套提供商 WASM 插件（`agent2api-wasm-<id>`，ABI 版本 1）。宿主的 manifest 能力（`requires`）决定插件能否启动；缺失能力会在插件页红色列出并禁止自检。
 
-当前 **22 / 34** 家能力齐全（`requires` 无缺口），其中 `accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`、`cline-free` 等只用宿主通用协议；其余家额外声明了登录或桌面端能力，安卓端以「已实现 / 兼容占位」方式逐个放行，仍有 **12 家**存在缺口。
+当前 **23 / 34** 家能力齐全（`requires` 无缺口），其中 `accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`、`cline-free` 等只用宿主通用协议；其余家额外声明了登录或桌面端能力，安卓端以「已实现 / 兼容占位」方式逐个放行，仍有 **11 家**存在缺口。
 
-宿主已声明的能力（34）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、login.managed.v1、login.loopback.v1、credential.kiro-external-refresh.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1。
+宿主已声明的能力（38）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、login.managed.v1、login.loopback.v1、credential.kiro-external-refresh.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1、login.codearts.v1、http.codearts-session.v1。
 
 > `checkin.rolling.v1`、`tasks.v1`、`images.v1`、`protocol.convert.v1` 属于宿主承担契约的能力：安卓端没有签到、任务、生图入口，协议转换由宿主自己的编码器完成，插件不会在这些路径上被调用。对纯聊天场景是安全的，但不等于完整实现。
 
@@ -19,6 +19,8 @@
 > `login.managed.v1` / `login.loopback.v1` 已由宿主自己实现：回环监听、`oauthState` 校验、回调分类（成功 / 拒绝 / 无回调但一次授权码、无回调但多条授权码 / 选择项）、托管上下文透传（`flowId`、`providerLoginStartUrl`、`tokenEndpoint`、`callbackPath`、`callbackUrls`、`redirectUri`、`creativeUrl`、`webOrigin`、`oauthState`、`oauthStateRequired`），以及插件发布的声明式步骤（`Message` / `Next` / `Done`）与一次性凭证消费。桌面端给托管登录配的 **Provider 私有原生 helper**（`login.trae.*`、`login.kiro.exchange`、`login.autoclaw.authorization`）仍无安卓实现：随插件能力协商走通用流程的家（`kiro` 的门户 + AWS 授权、`autoclaw`、`loomy`）可用，`trae` 一旦走到私有 exchange 仍会失败。
 
 > `credential.kiro-external-refresh.v1` 已实现（`KiroExternalRefresh`）：插件可对自己账号的 `external-idp` 凭据发起「外部 IdP 续期」。宿主校验端点（必须 https、443、带点域名、非 IP、无 userinfo/query/fragment），以 `grant_type=refresh_token` 表单请求且**不跟随重定向**，响应限 128 KiB；用「端点 + refresh」的 SHA-256 stamp 一次性预占（未确认前不重复消费原凭据），成功后把 `accessToken` / `refreshToken` / `expiresAt` 交回插件。
+
+> `login.codearts.v1` / `http.codearts-session.v1` 已实现（`CodeArtsLogin`、`CodeArtsSession`）：宿主在 `127.0.0.1` 上起一次性回环接收华为云授权回调（只接受 `/oauth/callback`、拒绝外来端口/host/scheme 与重复参数），用 PKCE + DPoP（ES256）把授权码换成 STS 临时凭据并向 `caller-identity` 查身份；无回调时按插件给的 ticket 走临时登录兜底（约一小时到期）。会话心跳按账号身份限三路并发、每 30 秒 `busy`，结束发一次 `idle`。
 
 | 提供商 | 缺失能力数 | 缺少的能力 |
 | --- | --- | --- |
@@ -49,7 +51,7 @@
 | `workbuddy` | 0 | 可加载（本机登录态导入不可用） |
 | `workbuddy-intl` | 0 | 可加载（本机登录态导入不可用） |
 | `antigravity` | 1 | antigravity.acp.v1 |
-| `codearts` | 2 | http.codearts-session.v1<br>login.codearts.v1 |
+| `codearts` | 0 | 可用（华为云授权登录 + 会话心跳） |
 | `doubaowork` | 2 | claim.doubao-tasks.v1<br>http.doubao-turn.v1 |
 | `monkeycode` | 2 | http.managed-task.v1<br>crypto.monkeycode-cap.v1 |
 | `monkeycode-intl` | 2 | http.managed-task.v1<br>crypto.monkeycode-cap.v1 |
@@ -63,13 +65,13 @@
 - `desktop.launch.v1`：拉起桌面程序。
 - `login.captcha.*`：桌面端代过阿里云/极验/阿里云短信的人机验证 challenge（`login.sms.v1` 已支持 `captcha` 字段透传，但宿主还不懂 challenge 的结构）。
 - `http.*-turn.v1` / `crypto.*` / `claim.*` / `verification.*`：依赖主程序模拟客户端私有接口、私有加密或验证码换券。
-- `antigravity.acp.v1` / `login.codearts.v1`：依赖本机 CLI 或私有登录协议。
+- `antigravity.acp.v1`：依赖本机 `agy` CLI 的 ACP。
 - `resources.cookie-file.v1`：读取本机浏览器 Cookie 数据库（安卓用户机器上没有那份库）。
 
 ## 后续可补齐的宿主能力
 
 1. `login.captcha.*`：人机验证 challenge 的渲染与 ticket 透传（目前只透传 `captcha` 字段）。
-2. `http.managed-task.v1` / `http.codearts-session.v1` / `crypto.*` / `claim.*` / `verification.*`：提供商专属接口。
+2. `http.managed-task.v1` / `crypto.*` / `claim.*` / `verification.*`：提供商专属接口。
 3. `http.catpaw-turn.v1`：需要把桌面端的 catpaw 回合引擎（约 5600 行 Rust）移植为 Kotlin。
 
 ## 插件登录怎么用
@@ -85,7 +87,7 @@
 
 凭据落库后，后续对话请求由插件自己读取 `credentials`，与内置 Provider 行为一致；`external-idp` 凭据的续期由宿主的 `credential.kiro-external-refresh.v1` 代劳。
 
-## 其余 12 家：逐家缺口
+## 其余 11 家：逐家缺口
 
 | Provider | 缺少的能力 | 声明的桌面 helper | 托管登录 profile |
 | --- | --- | --- | --- |
@@ -94,7 +96,6 @@
 | `autoclaw-intl` | `login.captcha.aliyun.v1` | `desktop.credentials.autoclaw-intl.v1`<br>`desktop.refresh.autoclaw-intl.v1` | `autoclaw-intl.zai.v1` |
 | `catpaw` | `http.catpaw-turn.v1` | `desktop.credentials.catpaw.v1` | `catpaw.passport.v1` |
 | `codar` | `login.captcha.alicom4.v1`<br>`login.sms.alicom4.v1` | `desktop.credentials.codar.v1` | — |
-| `codearts` | `http.codearts-session.v1`<br>`login.codearts.v1` | — | — |
 | `doubaowork` | `claim.doubao-tasks.v1`<br>`http.doubao-turn.v1` | `desktop.credentials.doubaowork.v1` | — |
 | `kuku` | `resources.cookie-file.v1` | `desktop.credentials.kuku.v1` | — |
 | `monkeycode` / `monkeycode-intl` | `http.managed-task.v1`<br>`crypto.monkeycode-cap.v1` | — | — |
@@ -104,9 +105,9 @@
 
 1. **需要渲染第三方人机验证**：`astudio`（极验）、`codar`（阿里云短信）、`autoclaw-intl`（阿里云滑块）。
 2. **依赖本地资源或本地程序**：`kuku` 读本机浏览器 Cookie 库；`antigravity` 依赖本机 `agy` CLI 的 ACP。
-3. **依赖私有协议或私有加密**：`codearts`、`doubaowork`、`monkeycode`（`*-turn` / 私有加密）、`zcode`（验证码换券）；`catpaw` 需要移植整套回合引擎。
+3. **依赖私有协议或私有加密**：`doubaowork`、`monkeycode`（`*-turn` / 私有加密）、`zcode`（验证码换券）；`catpaw` 需要移植整套回合引擎。
 
-这几类都不是「补一个通用宿主方法」能解决的；安卓端要么逐家移植主程序逻辑（每家几百到上千行 Rust ↔ Kotlin），要么在「账号」页用 OpenAI 兼容配置接入同类上游。当前剧本：**22 家开箱即用（含 kiro 双段授权与外部续期）+ 若干短信/表单登录 + 其余按上表原因明确标注**。
+这几类都不是「补一个通用宿主方法」能解决的；安卓端要么逐家移植主程序逻辑（每家几百到上千行 Rust ↔ Kotlin），要么在「账号」页用 OpenAI 兼容配置接入同类上游。当前剧本：**23 家开箱即用（含 kiro 双段授权与外部续期、codearts 华为云授权）+ 若干短信/表单登录 + 其余按上表原因明确标注**。
 
 ## 插件安装入口
 

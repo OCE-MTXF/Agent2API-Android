@@ -284,8 +284,44 @@ class WasmPluginSession(
             }
             // credential.kiro-external-refresh.v1：外部 IdP 账号续期由宿主代跑（与桌面端一致）。
             "credential.kiro.external.refresh" -> externalRefresh(p)
+            // login.codearts.v1：华为云授权码由宿主回调采集与兑换（与桌面端一致）。
+            "codearts.login.start" -> codeArtsLogin {
+                requireCodeArts()
+                CodeArtsLogin.start(p)
+            }
+            "codearts.login.poll" -> codeArtsLogin { CodeArtsLogin.poll(OkHttpUpstreamHttp(client), p) }
+            "codearts.login.callback" -> codeArtsLogin { CodeArtsLogin.callback(OkHttpUpstreamHttp(client), p) }
+            "codearts.login.cancel" -> codeArtsLogin { CodeArtsLogin.cancel(p) }
+            // http.codearts-session.v1：对话会话登记与心跳。
+            "codearts.session.open" -> codeArtsSession {
+                requireCodeArts()
+                if (p.isNotEmpty()) throw CodeArtsSession.CodeArtsSessionException("CodeArts 会话登记不接受参数")
+                CodeArtsSession.open(accountId, account?.credentials as? JsonObject, OkHttpUpstreamHttp(client))
+            }
+            "codearts.session.close" -> codeArtsSession {
+                if (p.isNotEmpty()) throw CodeArtsSession.CodeArtsSessionException("CodeArts 会话注销不接受参数")
+                CodeArtsSession.close(accountId)
+            }
             else -> throw PluginCallException(WireError("宿主不支持该能力：$method", code = "unsupported"))
         }
+    }
+
+    private fun requireCodeArts() {
+        if (providerId != CodeArtsLogin.PROVIDER) {
+            throw CodeArtsLogin.CodeArtsLoginException("CodeArts 登录流程只对该插件开放")
+        }
+    }
+
+    private inline fun <T> codeArtsLogin(block: () -> T): T = try {
+        block()
+    } catch (error: CodeArtsLogin.CodeArtsLoginException) {
+        throw PluginCallException(WireError(error.message ?: "CodeArts 登录失败", code = error.code))
+    }
+
+    private inline fun <T> codeArtsSession(block: () -> T): T = try {
+        block()
+    } catch (error: CodeArtsSession.CodeArtsSessionException) {
+        throw PluginCallException(WireError(error.message ?: "CodeArts 会话失败", code = error.code))
     }
 
     /**
