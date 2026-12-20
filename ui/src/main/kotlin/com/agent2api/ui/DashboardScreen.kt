@@ -1,6 +1,8 @@
 package com.agent2api.ui
 
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.wifi.WifiManager
 import androidx.core.content.FileProvider
@@ -97,6 +99,14 @@ fun DashboardScreen() {
             }
             KeyValueRow("OpenAI 兼容地址", baseUrl(status.host, status.port, "/v1"), mono = true)
             KeyValueRow("Anthropic 兼容地址", baseUrl(status.host, status.port, ""), mono = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    copyToClipboard(context, "OpenAI Base URL", baseUrl(status.host, status.port, "/v1"))
+                }) { Text("复制 OpenAI 地址") }
+                OutlinedButton(onClick = {
+                    copyToClipboard(context, "Anthropic Base URL", baseUrl(status.host, status.port, ""))
+                }) { Text("复制 Anthropic 地址") }
+            }
             Text(
                 "客户端里把 Base URL 指向上面的地址，API Key 填「API 密钥」页创建的值。",
                 style = MaterialTheme.typography.bodySmall,
@@ -272,4 +282,9 @@ fun localIpv4(context: Context): String? {
     val ip = wifi.connectionInfo?.ipAddress ?: return null
     if (ip == 0) return null
     return "${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}"
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    manager.setPrimaryClip(ClipData.newPlainText(label, text))
 }
