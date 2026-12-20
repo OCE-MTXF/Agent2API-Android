@@ -55,6 +55,7 @@ fun KeysScreen() {
     var keyUsage by remember { mutableStateOf<Map<Long, ModelUsage>>(emptyMap()) }
     var version by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<ApiKeyRecord?>(null) }
     var revealed by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -127,6 +128,7 @@ fun KeysScreen() {
                                 }
                             },
                         )
+                        TextButton(onClick = { editing = key }) { Text("ç¼–è¾‘") }
                         TextButton(onClick = {
                             scope.launch {
                                 runCatching { storage.deleteApiKey(key.id) }
@@ -164,6 +166,39 @@ fun KeysScreen() {
                         version++
                     }.onFailure {
                         error = "åˆ›å»ºå¤±è´¥ï¼š${it.message ?: it.javaClass.simpleName}"
+                    }
+                }
+            },
+        )
+    }
+
+    editing?.let { key ->
+        EditKeyDialog(
+            key = key,
+            onDismiss = { editing = null },
+            onSave = { name, scopeText, days ->
+                scope.launch {
+                    val models = scopeText.split(',', 'ï¼Œ')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                    val expiresAt = when {
+                        days == null -> key.expiresAt
+                        days == 0L -> null
+                        else -> System.currentTimeMillis() + days * DAY_MS
+                    }
+                    runCatching {
+                        storage.updateApiKey(
+                            id = key.id,
+                            name = name.ifBlank { key.name },
+                            scopeModels = if (models.isEmpty()) null else models,
+                            expiresAt = expiresAt,
+                        )
+                    }.onSuccess {
+                        error = null
+                        editing = null
+                        version++
+                    }.onFailure {
+                        error = "ä¿å­˜å¤±è´¥ï¼š${it.message ?: it.javaClass.simpleName}"
                     }
                 }
             },
@@ -238,5 +273,56 @@ private fun CreateKeyDialog(
             }) { Text("åˆ›å»º") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("å–æ¶ˆ") } },
+    )
+}
+
+@Composable
+private fun EditKeyDialog(
+    key: ApiKeyRecord,
+    onDismiss: () -> Unit,
+    onSave: (name: String, scopeText: String, days: Long?) -> Unit,
+) {
+    var name by remember { mutableStateOf(key.name) }
+    var scopeText by remember { mutableStateOf(key.scopeModels?.joinToString(", ").orEmpty()) }
+    var days by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("±à¼­Íø¹Ø Key") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Ãû³Æ") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = scopeText,
+                    onValueChange = { scopeText = it },
+                    label = { Text("ÔÊÐíµÄÄ£ÐÍ£¨¶ººÅ·Ö¸ô£¬Áô¿Õ=È«²¿£©") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = days,
+                    onValueChange = { days = it.filter { c -> c.isDigit() }.take(4) },
+                    label = { Text("ÖØÖÃÓÐÐ§ÆÚ£¨Ìì£¬Áô¿Õ=²»±ä£¬0=ÓÀ²»¹ýÆÚ£©") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "µ±Ç°µ½ÆÚ£º" + (key.expiresAt?.let { formatTimestamp(it) } ?: "ÓÀ²»¹ýÆÚ"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(name.trim(), scopeText, days.toLongOrNull()?.takeIf { it >= 0 })
+            }) { Text("±£´æ") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("È¡Ïû") } },
     )
 }

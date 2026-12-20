@@ -398,6 +398,28 @@ class GatewayStorage(
         refresh()
     }
 
+    suspend fun updateApiKey(
+        id: Long,
+        name: String,
+        scopeModels: List<String>?,
+        expiresAt: Long?,
+    ) {
+        withContext(Dispatchers.IO) {
+            val dao = db.apiKeys()
+            val current = dao.all().firstOrNull { it.id == id } ?: return@withContext
+            dao.update(
+                current.copy(
+                    name = name,
+                    scopeModelsJson = scopeModels?.let {
+                        GatewayJson.encodeToString(JsonArray.serializer(), JsonArray(it.map(::JsonPrimitive)))
+                    },
+                    expiresAt = expiresAt,
+                ),
+            )
+        }
+        refresh()
+    }
+
     suspend fun setApiKeyEnabled(id: Long, enabled: Boolean) {
         withContext(Dispatchers.IO) { db.apiKeys().setEnabled(id, enabled) }
         refresh()
