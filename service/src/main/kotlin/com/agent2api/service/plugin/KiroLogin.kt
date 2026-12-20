@@ -78,6 +78,13 @@ object KiroLogin {
     private fun invalid(message: String, code: String = "kiro_login_invalid"): Nothing =
         throw KiroLoginException(message, code)
 
+    /** 32 字节随机串，用作 Kiro 授权链接里的 state（与流程围栏 `expected` 分开）。 */
+    fun nonce(): String {
+        val bytes = ByteArray(32)
+        java.security.SecureRandom().nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
     fun phaseOf(profile: String): Phase? = when (profile) {
         PORTAL_PROFILE -> Phase.PORTAL
         AWS_PROFILE -> Phase.AWS

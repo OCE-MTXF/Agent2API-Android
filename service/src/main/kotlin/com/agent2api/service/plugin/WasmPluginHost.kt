@@ -254,17 +254,18 @@ class WasmPluginSession(
                     expected = p.string("expected").orEmpty(),
                     choice = p.string("choice"),
                 )
-                buildJsonObject {
-                    put("leaseId", lease.leaseId)
-                    put("callbackUrl", lease.callbackUrl)
-                    putJsonArray("callbackUrls") {
-                        lease.callbacks.forEach { add(it) }
-                    }
-                    put("expiresAt", lease.expiresAt)
-                }
+                PluginLoginHost.leaseResponse(lease)
             }
             "login.loopback.close" -> buildJsonObject {
                 put("closed", PluginLoginHost.closeLoopback(p.string("leaseId").orEmpty()))
+            }
+            "login.loopback.kiro.advance" -> {
+                val lease = PluginLoginHost.advanceKiro(
+                    provider = providerId,
+                    leaseId = p.string("leaseId").orEmpty(),
+                    expected = p.string("expected").orEmpty(),
+                )
+                PluginLoginHost.leaseResponse(lease)
             }
             "login.kiro.exchange" -> {
                 val body = (p["body"] as? JsonPrimitive)?.contentOrNull.orEmpty()

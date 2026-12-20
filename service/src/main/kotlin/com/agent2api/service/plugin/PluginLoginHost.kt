@@ -7,9 +7,12 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStream
@@ -55,6 +58,8 @@ object PluginLoginHost {
         val port: Int = 0,
         val callbacks: List<String> = emptyList(),
         val awsProvider: String? = null,
+        /** Kiro 授权链接里的 state；与流程围栏 [expected] 分开，由宿主生成。 */
+        val oauthState: String = expected,
         internal val server: ServerSocket,
     ) {
         @Volatile
@@ -135,7 +140,7 @@ object PluginLoginHost {
             if (url.isEmpty()) throw PluginCallException(WireError("授权步骤缺少地址", code = "invalid"))
             // 只有真正打开本机回环、拿到租约的那次登录才能挂上授权步骤，
             // 后续兑换也只认这里解析出的 origin/PKCE，插件拿到也改不了。
-            lease.publication = KiroLogin.authorization(url, lease.phase, lease.port, lease.expected)
+            lease.publication = KiroLogin.authorization(url, lease.phase, lease.port, lease.oauthState)
         }
         state.step = step
     }
@@ -147,6 +152,42 @@ object PluginLoginHost {
     fun arrivedUrl(lease: Lease): String? = states.values
         .firstOrNull { it.leases.containsKey(lease.leaseId) }
         ?.arrived?.get(lease.leaseId)?.get()
+
+    /**
+     * Kiro 门户→AWS 推进（`login.loopback.kiro.advance`）：只认已经收到 choice 回调的门户租约，
+     * 换一个 AWS 阶段的新租约（新端口、新 state），旧租约随旧回调作废。
+     */
+    fun advanceKiro(provider: String, leaseId: String, expected: String): Lease {
+        val state = state(provider)
+        state.flow ?: throw PluginCallException(WireError("当前没有进行中的托管登录", code = "unsupported"))
+        val old = state.leases[leaseId]
+            ?: throw PluginCallException(WireError("登录租约已失效", code = "conflict", status = 409))
+        if (old.phase != KiroLogin.Phase.PORTAL || old.expected != expected) {
+            throw PluginCallException(WireError("登录租约不属于门户阶段", code = "invalid"))
+        }
+        val url = arrivedUrl(old)
+            ?: throw PluginCallException(WireError("尚未收到门户回调", code = "conflict", status = 409))
+        val facts = KiroLogin.callbackFacts(
+            KiroLogin.Phase.PORTAL, old.port, url, old.oauthState, null, old.publication,
+        )
+        val choice = when (facts) {
+            is KiroLogin.CallbackFacts.Choice -> facts.loginProvider
+            else -> throw PluginCallException(WireError("门户回调不是 AWS 登录方式选择", code = "invalid"))
+        }
+        closeLoopback(old.leaseId)
+        return openLoopback(provider, KiroLogin.AWS_PROFILE, expected, choice)
+    }
+
+    /** 与桌面 `kiro::response` 同形的租约回包（插件据此拼授权链接）。 */
+    fun leaseResponse(lease: Lease): JsonObject = buildJsonObject {
+        put("leaseId", lease.leaseId)
+        put("callbackUrl", lease.callbackUrl)
+        putJsonArray("callbackUrls") { lease.callbacks.forEach { add(it) } }
+        put("redirectUri", lease.phase?.let { KiroLogin.redirectFor(it, lease.port) } ?: lease.callbackUrl)
+        put("port", lease.port)
+        if (lease.phase != null) put("oauthState", lease.oauthState)
+        put("expiresAt", lease.expiresAt)
+    }
 
     /** 最近一次打开且已收到回调的租约。 */
     fun arrivedLease(provider: String): Lease? {
@@ -161,7 +202,7 @@ object PluginLoginHost {
         val raw = state?.arrived?.get(lease.leaseId)?.get()
             ?: throw PluginCallException(WireError("尚未收到本机回调", code = "conflict", status = 409))
         return when (
-            val facts = KiroLogin.callbackFacts(phase, lease.port, raw, lease.expected, lease.awsProvider, lease.publication)
+            val facts = KiroLogin.callbackFacts(phase, lease.port, raw, lease.oauthState, lease.awsProvider, lease.publication)
         ) {
             is KiroLogin.CallbackFacts.Code -> facts.proof
             is KiroLogin.CallbackFacts.Refused ->
@@ -197,6 +238,7 @@ object PluginLoginHost {
             port = port,
             callbacks = callbacks,
             awsProvider = awsProvider,
+            oauthState = if (phase != null) KiroLogin.nonce() else expected,
             server = server,
         )
         val arrived = AtomicReference<String?>(null)
@@ -266,7 +308,7 @@ object PluginLoginHost {
         val query = target.substringAfter('?', "")
         val state = query.split('&').firstOrNull { it.startsWith("state=") }
             ?.substringAfter('=')?.let { URLDecoder.decode(it, "UTF-8") }
-        if (lease.expected.isNotEmpty() && state != lease.expected) return null
+        if (lease.expected.isNotEmpty() && state != lease.oauthState) return null
         val base = matched ?: lease.callbackUrl
         return base + (if (query.isEmpty()) "" else "?$query")
     }

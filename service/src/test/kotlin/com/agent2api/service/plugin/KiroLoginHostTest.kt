@@ -1,5 +1,6 @@
 package com.agent2api.service.plugin
 
+import dev.agent2api.provider.wasm.PluginCallException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -42,12 +43,12 @@ class KiroLoginHostTest {
 
     @Test
     fun portalCallbackYieldsCodeProofAndPreparesExchange() {
-        val state = "state-kiro-1"
         begin()
-        val lease = PluginLoginHost.openLoopback("kiro", "kiro.portal.v1", state)
+        val lease = PluginLoginHost.openLoopback("kiro", KiroLogin.PORTAL_PROFILE, "fence-1")
         assertEquals(KiroLogin.Phase.PORTAL, lease.phase)
         assertTrue(lease.callbacks.contains("http://localhost:${lease.port}/signin/callback"))
         assertTrue(lease.callbacks.contains("http://localhost:${lease.port}/oauth/callback"))
+        val state = lease.oauthState
 
         val verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
         val challenge = KiroLogin.s256(verifier)
@@ -85,10 +86,12 @@ class KiroLoginHostTest {
 
     @Test
     fun callbackOnOtherPathIsRejected() {
-        val state = "state-kiro-2"
         begin()
-        val lease = PluginLoginHost.openLoopback("kiro", "kiro.portal.v1", state)
-        assertEquals(400, get("http://localhost:${lease.port}/admin?state=$state&code=CODE"))
+        val lease = PluginLoginHost.openLoopback("kiro", KiroLogin.PORTAL_PROFILE, "fence-2")
+        assertEquals(
+            400,
+            get("http://localhost:${lease.port}/admin?state=${lease.oauthState}&code=CODE"),
+        )
         // 还在等：端口过期或租约被关闭前都没有收到回调。
         PluginLoginHost.closeLoopback(lease.leaseId)
         org.junit.Assert.assertNull(PluginLoginHost.arrivedLease("kiro"))
@@ -101,5 +104,32 @@ class KiroLoginHostTest {
         assertEquals(KiroLogin.Phase.AWS, lease.phase)
         assertEquals("builderid", lease.awsProvider)
         assertTrue(lease.callbacks.contains("http://127.0.0.1:${lease.port}/oauth/callback"))
+    }
+
+    @Test
+    fun portalChoiceAdvancesToAwsLease() {
+        begin()
+        val portal = PluginLoginHost.openLoopback("kiro", KiroLogin.PORTAL_PROFILE, "fence-3")
+        val state = portal.oauthState
+        val callback = "http://localhost:${portal.port}/signin/callback?state=$state" +
+            "&login_option=builderid&idc_region=us-east-1" +
+            "&issuer_url=${URLEncoder.encode("https://issuer.example.com", "UTF-8")}"
+        assertEquals(200, get(callback))
+        assertTrue(PluginLoginHost.latestStep("kiro") == null)
+
+        val next = PluginLoginHost.advanceKiro("kiro", portal.leaseId, "fence-3")
+        assertEquals(KiroLogin.Phase.AWS, next.phase)
+        assertEquals("builderid", next.awsProvider)
+        assertEquals("fence-3", next.expected)
+        assertTrue(next.oauthState != state)
+        assertTrue(next.port != portal.port)
+        // 旧租约的回调资格已作废。
+        org.junit.Assert.assertNull(PluginLoginHost.arrivedLease("kiro"))
+
+        // 没有收到 choice 回调时不允许推进。
+        val fresh = PluginLoginHost.openLoopback("kiro", KiroLogin.PORTAL_PROFILE, "fence-4")
+        org.junit.Assert.assertThrows(PluginCallException::class.java) {
+            PluginLoginHost.advanceKiro("kiro", fresh.leaseId, "fence-4")
+        }
     }
 }
