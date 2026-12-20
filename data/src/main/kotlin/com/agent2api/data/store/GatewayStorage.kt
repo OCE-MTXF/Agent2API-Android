@@ -1,4 +1,4 @@
-﻿package com.agent2api.data.store
+package com.agent2api.data.store
 
 import com.agent2api.core.AccountRecord
 import com.agent2api.core.AccountStore
@@ -372,6 +372,30 @@ class GatewayStorage(
         }
         refresh()
         return plaintext
+    }
+
+    /** 备份恢复：用备份里的明文令牌原样入库（保留名称 / 名单 / 过期时间）。 */
+    suspend fun importApiKey(
+        name: String,
+        plaintext: String,
+        scopeModels: List<String>?,
+        enabled: Boolean,
+        expiresAt: Long?,
+    ) {
+        withContext(Dispatchers.IO) {
+            db.apiKeys().insert(
+                GatewayApiKeyEntity(
+                    name = name.take(120),
+                    keyCipher = secrets.seal(SecretScope.GATEWAY_API_KEY, plaintext.toByteArray()),
+                    keyPreview = if (plaintext.length <= 12) plaintext else plaintext.take(8) + "…" + plaintext.takeLast(4),
+                    scopeModelsJson = scopeModels?.let { GatewayJson.encodeToString(JsonArray.serializer(), JsonArray(it.map(::JsonPrimitive))) },
+                    enabled = enabled,
+                    expiresAt = expiresAt,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+        refresh()
     }
 
     suspend fun setApiKeyEnabled(id: Long, enabled: Boolean) {
