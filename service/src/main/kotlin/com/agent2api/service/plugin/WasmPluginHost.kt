@@ -3,6 +3,7 @@ package com.agent2api.service.plugin
 import android.util.Log
 import com.agent2api.core.AccountRecord
 import com.agent2api.data.store.GatewayStorage
+import com.agent2api.http.OkHttpUpstreamHttp
 import dev.agent2api.provider.wasm.PluginCallException
 import dev.agent2api.provider.wasm.PluginHost
 import dev.agent2api.provider.wasm.WasmPlugin
@@ -20,6 +21,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -250,15 +252,30 @@ class WasmPluginSession(
                     provider = providerId,
                     profile = p.string("profile").orEmpty(),
                     expected = p.string("expected").orEmpty(),
+                    choice = p.string("choice"),
                 )
                 buildJsonObject {
                     put("leaseId", lease.leaseId)
                     put("callbackUrl", lease.callbackUrl)
+                    putJsonArray("callbackUrls") {
+                        lease.callbacks.forEach { add(it) }
+                    }
                     put("expiresAt", lease.expiresAt)
                 }
             }
             "login.loopback.close" -> buildJsonObject {
                 put("closed", PluginLoginHost.closeLoopback(p.string("leaseId").orEmpty()))
+            }
+            "login.kiro.exchange" -> {
+                val body = (p["body"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (body.isEmpty()) throw PluginCallException(WireError("兑换正文为空", code = "invalid"))
+                val lease = PluginLoginHost.arrivedLease(providerId)
+                    ?: throw PluginCallException(WireError("尚未收到本机回调", code = "conflict", status = 409))
+                val proof = PluginLoginHost.evidence(lease)
+                val prepared = KiroLogin.prepare(body, proof, lease.expiresAt)
+                runBlocking {
+                    KiroLogin.exchange(OkHttpUpstreamHttp(client), prepared)
+                }
             }
             "login.step.publish" -> {
                 PluginLoginHost.publishStep(providerId, p)

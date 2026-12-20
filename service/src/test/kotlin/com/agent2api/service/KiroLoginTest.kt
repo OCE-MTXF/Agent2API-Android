@@ -24,7 +24,7 @@ class KiroLoginTest {
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun portalUrl(override: (String) -> String = { it }): String {
-        val redirect = enc("http://localhost:$port/signin/callback")
+        val redirect = enc("http://localhost:$port")
         return override(
             "https://app.kiro.dev/signin?state=$state&redirect_uri=$redirect" +
                 "&code_challenge_method=S256&code_challenge=$challenge&redirect_from=KiroIDE",
@@ -184,7 +184,7 @@ class KiroLoginTest {
             publication,
         )
         val proof = (facts as KiroLogin.CallbackFacts.Code).proof
-        val body = """{"code":"CODE","code_verifier":"$verifier","redirect_uri":"http://localhost:$port/signin/callback?login_option=google"}"""
+        val body = """{"code":"CODE","code_verifier":"$verifier","redirect_uri":"http://localhost:$port"}"""
         val prepared = KiroLogin.prepare(body, proof, System.currentTimeMillis() + 60_000)
         assertEquals(verifier, prepared.verifier)
         assertEquals(KiroLogin.SOCIAL_TOKEN_ENDPOINT, prepared.endpoint)
@@ -271,7 +271,7 @@ class KiroLoginTest {
             publication,
         )
         val proof = (facts as KiroLogin.CallbackFacts.Code).proof
-        val body = """{"code":"CODE","code_verifier":"$verifier","redirect_uri":"http://localhost:$port/signin/callback?login_option=github"}"""
+        val body = """{"code":"CODE","code_verifier":"$verifier","redirect_uri":"http://localhost:$port"}"""
         val prepared = KiroLogin.prepare(body, proof, System.currentTimeMillis() + 60_000)
         val account = KiroLogin.exchange(http, prepared)
 
@@ -313,7 +313,7 @@ class KiroLoginTest {
             publication,
         )
         val proof = (facts as KiroLogin.CallbackFacts.Code).proof
-        val body = """{"code":"CODE","code_verifier":"$verifier","redirect_uri":"http://localhost:$port/signin/callback?login_option=google"}"""
+        val body = """{"code":"CODE","code_verifier":"$verifier","redirect_uri":"http://localhost:$port"}"""
         val prepared = KiroLogin.prepare(body, proof, System.currentTimeMillis() + 60_000)
         assertKiroError { runBlocking { KiroLogin.exchange(http, prepared) } }
     }

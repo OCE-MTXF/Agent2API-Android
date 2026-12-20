@@ -1,4 +1,4 @@
-﻿package com.agent2api.service.plugin
+package com.agent2api.service.plugin
 
 import dev.agent2api.provider.wasm.PluginCallException
 import dev.agent2api.provider.wasm.WireError
@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -50,8 +51,15 @@ object PluginLoginHost {
         val callbackUrl: String,
         val expected: String,
         val expiresAt: Long,
+        val phase: KiroLogin.Phase? = null,
+        val port: Int = 0,
+        val callbacks: List<String> = emptyList(),
+        val awsProvider: String? = null,
         internal val server: ServerSocket,
-    )
+    ) {
+        @Volatile
+        var publication: KiroLogin.Publication? = null
+    }
 
     private class State {
         @Volatile
@@ -117,21 +125,78 @@ object PluginLoginHost {
     }
 
     fun publishStep(provider: String, step: JsonObject) {
-        state(provider).step = step
+        val state = state(provider)
+        state.flow ?: throw PluginCallException(WireError("当前没有进行中的托管登录", code = "unsupported"))
+        val browser = step["browser"] as? JsonObject
+        val leaseId = (browser?.get("leaseId") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val lease = state.leases[leaseId]
+        if (lease?.phase != null) {
+            val url = (browser!!["url"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (url.isEmpty()) throw PluginCallException(WireError("授权步骤缺少地址", code = "invalid"))
+            // 只有真正打开本机回环、拿到租约的那次登录才能挂上授权步骤，
+            // 后续兑换也只认这里解析出的 origin/PKCE，插件拿到也改不了。
+            lease.publication = KiroLogin.authorization(url, lease.phase, lease.port, lease.expected)
+        }
+        state.step = step
     }
 
-    fun openLoopback(provider: String, profile: String, expected: String): Lease {
+    /** 插件最近一次发布的登录步骤（宿主保存，供界面展示授权按钮/提示）。 */
+    fun latestStep(provider: String): JsonObject? = states[provider]?.step
+
+    /** 租约已经收到的回调地址。 */
+    fun arrivedUrl(lease: Lease): String? = states.values
+        .firstOrNull { it.leases.containsKey(lease.leaseId) }
+        ?.arrived?.get(lease.leaseId)?.get()
+
+    /** 最近一次打开且已收到回调的租约。 */
+    fun arrivedLease(provider: String): Lease? {
+        val state = states[provider] ?: return null
+        return state.leases.values.lastOrNull { state.arrived[it.leaseId]?.get() != null }
+    }
+
+    /** 用本机实际收到的回调产出兑换证明：state、阶段路径、PKCE 全部按租约校验。 */
+    fun evidence(lease: Lease): KiroLogin.TerminalProof {
+        val phase = lease.phase ?: throw PluginCallException(WireError("该租约不是 Kiro 登录", code = "unsupported"))
+        val state = states.values.firstOrNull { it.leases.containsKey(lease.leaseId) }
+        val raw = state?.arrived?.get(lease.leaseId)?.get()
+            ?: throw PluginCallException(WireError("尚未收到本机回调", code = "conflict", status = 409))
+        return when (
+            val facts = KiroLogin.callbackFacts(phase, lease.port, raw, lease.expected, lease.awsProvider, lease.publication)
+        ) {
+            is KiroLogin.CallbackFacts.Code -> facts.proof
+            is KiroLogin.CallbackFacts.Refused ->
+                throw PluginCallException(WireError("授权方拒绝了本次登录", code = "login_refused", status = 403))
+            is KiroLogin.CallbackFacts.Choice ->
+                throw PluginCallException(WireError("门户回调还需要推进到 AWS 授权阶段", code = "kiro_advance_required", status = 409))
+        }
+    }
+
+    fun openLoopback(provider: String, profile: String, expected: String, choice: String? = null): Lease {
         val state = state(provider)
         state.flow ?: throw PluginCallException(WireError("当前没有进行中的托管登录", code = "unsupported"))
         val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val phase = KiroLogin.phaseOf(profile)
+        val awsProvider = when {
+            phase != KiroLogin.Phase.AWS -> null
+            choice == "builderid" -> "builderid"
+            choice == "enterprise" -> "enterprise"
+            choice == "internal" -> "internal"
+            else -> null
+        }
+        val callbacks = phase?.let { KiroLogin.callbacksFor(it, port) } ?: listOf("http://127.0.0.1:$port/callback")
         val leaseId = Base64.getUrlEncoder().withoutPadding().encodeToString(
             (provider + ":" + profile + ":" + expected + ":" + System.nanoTime()).toByteArray(),
         ).take(22)
         val lease = Lease(
             leaseId = leaseId,
-            callbackUrl = "http://127.0.0.1:${server.localPort}/callback",
+            callbackUrl = phase?.let { KiroLogin.callbackFor(it, port) } ?: "http://127.0.0.1:$port/callback",
             expected = expected,
             expiresAt = System.currentTimeMillis() + LOOPBACK_TTL_MS,
+            phase = phase,
+            port = port,
+            callbacks = callbacks,
+            awsProvider = awsProvider,
             server = server,
         )
         val arrived = AtomicReference<String?>(null)
@@ -194,12 +259,16 @@ object PluginLoginHost {
         val parts = requestLine.split(' ')
         if (parts.size < 2 || !parts[0].equals("GET", ignoreCase = true)) return null
         val target = parts[1]
-        if (!target.startsWith("/callback")) return null
+        val path = target.substringBefore('?')
+        val matched = lease.callbacks.firstOrNull { runCatching { java.net.URI(it).path }.getOrNull() == path }
+        val isLegacy = lease.phase == null && path == "/callback"
+        if (matched == null && !isLegacy) return null
         val query = target.substringAfter('?', "")
         val state = query.split('&').firstOrNull { it.startsWith("state=") }
             ?.substringAfter('=')?.let { URLDecoder.decode(it, "UTF-8") }
         if (lease.expected.isNotEmpty() && state != lease.expected) return null
-        return lease.callbackUrl + (if (query.isEmpty()) "" else "?$query")
+        val base = matched ?: lease.callbackUrl
+        return base + (if (query.isEmpty()) "" else "?$query")
     }
 
     private fun drainHeaders(reader: BufferedReader) {

@@ -75,7 +75,10 @@ gradle :gateway-core:test :provider-api:test :provider-openai-compat:test :gatew
 
 ## 已知限制
 
-- 插件中依赖桌面子系统（浏览器登录、统一下载器、原生 helper）的能力暂不可用，界面会明确提示缺少哪些能力。
+- 插件中依赖桌面子系统（统一下载器、原生 helper）的能力暂不可用，界面会明确提示缺少哪些能力。
+- 托管登录（`login.managed.v1`）与本机回环回调（`login.loopback.v1`）已实现，手机浏览器授权后由宿主把回调交给插件；
+  Kiro 的两阶段 PKCE 登录（`login.kiro.exchange`）已移植，授权链接的 state/PKCE 与兑换正文字段都会校验。
+- `login.loopback.kiro.advance`（门户回调推进到 AWS 授权阶段）尚未实现，门户阶段回调会提示需要推进。
 - WASM 插件里的 `native.call` 特权能力（例如需要宿主实现专属回合的上游）尚未实现。
 - 真机验证以雷电模拟器（Android 9）为主，更高版本未做全量回归。
 

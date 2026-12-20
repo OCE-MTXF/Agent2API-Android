@@ -70,6 +70,11 @@ val HOST_CAPABILITIES: Set<String> = setOf(
     "login.forms.v1",
     "login.interaction.v1",
     "login.callback.v1",
+    // 托管登录：声明式表单与用户材料一次性交接（见 PluginLoginHost）。
+    "login.managed.v1",
+    // 本机回环回调：手机浏览器直连 127.0.0.1 收授权码；Kiro 两阶段登录也挂在这条契约上
+    // （login.loopback.open / close / kiro.exchange）。
+    "login.loopback.v1",
     "request.context.v1",
     "runtime.platform.v1",
     "locks.v1",

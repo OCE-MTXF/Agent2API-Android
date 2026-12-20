@@ -127,7 +127,18 @@ class PluginLoginFlow(private val invoker: PluginInvoker) {
         return parsePoll(reply)
     }
 
-    /** 交互式登录（`login.interaction.v1`）：取当前交互描述（表单/验证码/扫码）。 */
+    /** 交互式登录（`login.interaction.v1`）：取当前交互描述（表单/验证码/扫码）。 */    /**
+     * 把本机回环收到的回调交给插件（`login.callback`）：流程归属由宿主校验，凭据由插件换取。
+     */
+    suspend fun callback(providerId: String, flow: String, url: String): Poll {
+        val params = buildJsonObject {
+            put("provider", providerId)
+            put("flow", flow)
+            put("url", url)
+        }
+        return parsePoll(invoker.invoke(providerId, "login.callback", params, 0L))
+    }
+
     suspend fun interaction(providerId: String, flow: String): JsonElement =
         invoker.invoke(providerId, "login.interaction", buildJsonObject {
             put("provider", providerId)

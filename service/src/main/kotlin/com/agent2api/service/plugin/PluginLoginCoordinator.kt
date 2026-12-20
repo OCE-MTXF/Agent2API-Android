@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * 把插件式登录接到存储：发起 → （声明式交互 | 浏览器授权）→ 轮询 → 落库账号。
@@ -76,20 +77,50 @@ class PluginLoginCoordinator(
     suspend fun beginInteractive(providerId: String, origins: List<String> = emptyList()): Interaction {
         val started = flow.start(providerId, origins = origins)
         lastFlow = providerId to started.flow
-        return Interaction(providerId, started.flow, flow.describe(providerId, started.flow), started)
+        val description = flow.describe(providerId, started.flow)
+        // 部分插件（如 Kiro）不在 login.start 里回授权地址，而是通过 login.step.publish
+        // 发布 browser 步骤；界面直接用这份地址打开浏览器。
+        val published = PluginLoginHost.latestStep(providerId)
+            ?.get("browser")?.let { it as? JsonObject }
+            ?.get("url")?.let { it as? JsonPrimitive }?.contentOrNull
+        val effective = if (started.url.isBlank() && !published.isNullOrBlank()) {
+            started.copy(url = published)
+        } else {
+            started
+        }
+        return Interaction(providerId, started.flow, description, effective)
     }
 
-    /** 纯浏览器授权：轮询直到完成/失败。 */
-    suspend fun await(interaction: Interaction): Step {
-        val polled = flow.await(interaction.providerId, interaction.flow, interaction.started.pollIntervalMs)
-        return when (polled) {
-            is PluginLoginFlow.Poll.Done -> {
-                lastFlow = null
-                Step.Done(store(interaction.providerId, polled.account))
+    /**
+     * 纯浏览器授权：轮询直到完成/失败。
+     *
+     * 浏览器把回调打到宿主回环后，宿主先把地址交给插件（`login.callback`）再轮询；
+     * Kiro 这类两阶段登录就是在这一步之后由插件调用 `login.kiro.exchange` 换取账号。
+     */
+    suspend fun await(interaction: Interaction, timeoutMs: Long = BROWSER_WAIT_MS): Step {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var delivered: String? = null
+        var polled = flow.poll(interaction.providerId, interaction.flow)
+        while (System.currentTimeMillis() < deadline) {
+            when (polled) {
+                is PluginLoginFlow.Poll.Done -> {
+                    lastFlow = null
+                    return Step.Done(store(interaction.providerId, polled.account))
+                }
+                is PluginLoginFlow.Poll.Failed -> return Step.Failed(polled.message)
+                is PluginLoginFlow.Poll.Pending -> Unit
             }
-            is PluginLoginFlow.Poll.Failed -> Step.Failed(polled.message)
-            is PluginLoginFlow.Poll.Pending -> Step.Pending
+            val url = PluginLoginHost.arrivedLease(interaction.providerId)
+                ?.let(PluginLoginHost::arrivedUrl)
+            if (url != null && url != delivered) {
+                delivered = url
+                polled = flow.callback(interaction.providerId, interaction.flow, url)
+                continue
+            }
+            kotlinx.coroutines.delay(interaction.started.pollIntervalMs.coerceIn(500L, 5_000L))
+            polled = flow.poll(interaction.providerId, interaction.flow)
         }
+        return Step.Pending
     }
 
     /** 提交一次交互输入；`Done` 表示登录完成，`Continue` 带下一步描述。 */
@@ -116,5 +147,10 @@ class PluginLoginCoordinator(
 
     private suspend fun store(providerId: String, account: JsonObject): Long {
         return PluginAccountWriter.write(storage, providerId, account)
+    }
+
+    private companion object {
+        /** 浏览器授权等待上限：超过就交回界面提示用户重试。 */
+        const val BROWSER_WAIT_MS = 180_000L
     }
 }

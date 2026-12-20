@@ -210,10 +210,22 @@ object KiroLogin {
         return Publication(origin = origin, challenge = challenge, clientId = clientId)
     }
 
+    /** 授权链接的 `redirect_uri`。门户阶段是根地址，AWS 阶段是回环回调。 */
     fun redirectFor(phase: Phase, port: Int): String = when (phase) {
-        Phase.PORTAL -> "http://localhost:$port/signin/callback"
+        Phase.PORTAL -> "http://localhost:$port"
         Phase.AWS -> "http://127.0.0.1:$port/oauth/callback"
     }
+
+    /** 该阶段需要接收的本机回调地址。 */
+    fun callbacksFor(phase: Phase, port: Int): List<String> = when (phase) {
+        Phase.PORTAL -> listOf(
+            "http://localhost:$port/signin/callback",
+            "http://localhost:$port/oauth/callback",
+        )
+        Phase.AWS -> listOf("http://127.0.0.1:$port/oauth/callback")
+    }
+
+    fun callbackFor(phase: Phase, port: Int): String = callbacksFor(phase, port).first()
 
     /** 解析本机回环收到的回调，按阶段产出证明或下一步。 */
     fun callbackFacts(
@@ -276,7 +288,7 @@ object KiroLogin {
                             authorizationOrigin = pub.origin,
                             loginProvider = provider,
                             clientId = null,
-                            redirect = "http://localhost:$port${uri.path}?login_option=$option",
+                            redirect = redirectFor(Phase.PORTAL, port),
                             endpoint = SOCIAL_TOKEN_ENDPOINT,
                         ),
                     )

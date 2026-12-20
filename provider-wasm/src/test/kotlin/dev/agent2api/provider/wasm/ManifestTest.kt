@@ -45,17 +45,15 @@ class ManifestTest {
 
         val unsupported = WasmSpec(
             1,
-            listOf("desktop.credentials.v1", "login.captcha.geetest.v1", "login.managed.v1", "login.loopback.v1"),
+            listOf("desktop.credentials.v1", "login.captcha.geetest.v1"),
             emptyList(),
             emptyList(),
         )
-        assertEquals(
-            listOf("login.captcha.geetest.v1", "login.managed.v1", "login.loopback.v1"),
-            unsupported.missingCapabilities(),
-        )
+        assertEquals(listOf("login.captcha.geetest.v1"), unsupported.missingCapabilities())
 
+        // 托管登录与本机回环回调由宿主真正实现（见 PluginLoginHost / KiroLogin），不再是占位能力。
         val managed = WasmSpec(1, listOf("login.managed.v1", "login.loopback.v1"), emptyList(), emptyList())
-        assertEquals(listOf("login.managed.v1", "login.loopback.v1"), managed.missingCapabilities())
+        assertTrue(managed.missingCapabilities().isEmpty())
     }
 
     @Test
