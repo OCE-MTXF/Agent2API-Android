@@ -97,6 +97,10 @@ val HOST_CAPABILITIES: Set<String> = setOf(
     // Kiro 外部 IdP 续期：宿主拿账号里保存的端点/clientId/refresh 代跑 refresh_token 交换，
     // 并用一次性 stamp 防止重复消费（见 KiroExternalRefresh）。
     "credential.kiro-external-refresh.v1",
+    // 华为云 CodeArts：PKCE+DPoP 授权登录（回环回调 + ticket 兜底）与对话会话心跳
+    //（见 CodeArtsLogin / CodeArtsSession）。
+    "login.codearts.v1",
+    "http.codearts-session.v1",
 )
 
 /** `init` 回包里的宿主契约（与上游 `wasm/mod.rs::contract()` 同名同构，只保留插件会读的字段）。 */
