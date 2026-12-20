@@ -55,6 +55,7 @@ fun DashboardScreen() {
     var days by remember { mutableStateOf<List<RequestDailyEntity>>(emptyList()) }
     var modelRows by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
     var providerRows by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
+    var accountRows by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
     var exportResult by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     var version by remember { mutableIntStateOf(0) }
@@ -70,6 +71,12 @@ fun DashboardScreen() {
             .take(5)
         providerRows = logs.groupBy { it.provider }
             .map { (provider, rows) -> provider.ifBlank { "自定义上游" } to rows.sumOf { it.totalTokens } }
+            .sortedByDescending { it.second }
+            .take(5)
+        val names = runCatching { storage.listAccounts().associate { it.id to it.name } }.getOrDefault(emptyMap())
+        accountRows = logs.filter { it.accountId > 0 }
+            .groupBy { it.accountId }
+            .map { (id, rows) -> (names[id] ?: "账号 #$id") to rows.sumOf { it.totalTokens } }
             .sortedByDescending { it.second }
             .take(5)
     }
@@ -152,7 +159,7 @@ fun DashboardScreen() {
             }
         }
 
-        if (modelRows.isNotEmpty() || providerRows.isNotEmpty()) {
+        if (modelRows.isNotEmpty() || providerRows.isNotEmpty() || accountRows.isNotEmpty()) {
             SectionCard(title = "用量分布", subtitle = "近 200 条成功请求") {
                 Text("按模型", style = MaterialTheme.typography.labelMedium)
                 modelRows.forEach { (model, tokens) ->
@@ -161,6 +168,12 @@ fun DashboardScreen() {
                 Text("按上游", style = MaterialTheme.typography.labelMedium)
                 providerRows.forEach { (provider, tokens) ->
                     KeyValueRow(provider, "$tokens tokens")
+                }
+                if (accountRows.isNotEmpty()) {
+                    Text("按账号", style = MaterialTheme.typography.labelMedium)
+                    accountRows.forEach { (name, tokens) ->
+                        KeyValueRow(name, "$tokens tokens")
+                    }
                 }
             }
         }
