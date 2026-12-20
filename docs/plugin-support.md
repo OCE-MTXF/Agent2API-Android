@@ -12,6 +12,8 @@
 
 > `login.interaction.v1` 已接通：账号对话框里的「插件登录」会走 `PluginLoginFlow`（宿主生成流程标识 → 插件返回授权地址与轮询间隔 → 系统浏览器授权 → 轮询取回凭据写入账号）。
 
+> **修正**：上面「可以聊天」的说法对 `catpaw` 不成立。`catpaw` 的聊天依赖 `http.catpaw-turn.v1`，桌面端这一能力由宿主内置的 `wasm/catpaw_turn` 引擎提供（33 个文件约 5600 行 Rust：会话注册表、worker、SSE 转写、工具证据、输出视图、结算与清理），并不是插件自己能完成的一次普通 `chat` 调用。安卓端目前只把它作为能力占位放行，实际发起对话会得到明确的「原生辅助能力不可用」提示。要真正支持，需要把该回合引擎移植成 Kotlin 的对应实现，属于独立工程，不能靠补一个钩子解决。
+
 > `login.sms.v1` 已接通（**实验性**）：「短信验证码登录（实验）」入口把 `login.sms.send` / `login.sms.verify` 转给插件的 `admin.action`，宿主只做手机号/验证码表单与账号落库；手机号校验、重发冷却、票据与人机验证 challenge 都由插件自己负责。目前没有真实手机号可测，只验证了插件侧对 `admin.action` 的应答形状（`autoclaw` 的 `login.start` 会明确回「请使用手机验证码登录」，说明短信通道才是它的预期入口）。
 
 > `login.managed.v1` / `login.loopback.v1` 未声明：桌面宿主给托管登录配了一组 **Provider 私有原生 helper**（如 `login.trae.context.prepare` / `login.trae.exchange`、`login.kiro.exchange`、`login.autoclaw.authorization`），负责在宿主侧完成 PKCE、授权码换令牌与账号归一化；插件只负责校验宿主上下文并发布步骤。安卓端没有这批私有实现，声明这两个能力的插件会因为「所需主程序能力暂不可用」被拦下——`trae` 因此回到缺口表（需要账号时仍可用 OpenAI 兼容配置接入同类上游）。
