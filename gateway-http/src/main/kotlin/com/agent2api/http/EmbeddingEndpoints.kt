@@ -1,8 +1,6 @@
 package com.agent2api.http
 
-import com.agent2api.core.AccountSelector
 import com.agent2api.core.GatewayError
-import com.agent2api.core.GatewayJson
 import com.agent2api.core.RequestStat
 import com.agent2api.core.checkModelScope
 import com.agent2api.core.copyWith
@@ -10,34 +8,26 @@ import com.agent2api.core.int
 import com.agent2api.core.obj
 import com.agent2api.core.str
 import com.agent2api.provider.EmbeddingsRequest
-import com.agent2api.provider.ProviderContext
-import com.agent2api.provider.ProviderCredentials
-import com.agent2api.provider.UpstreamErrorClass
-import com.agent2api.provider.UpstreamException
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 
 /**
  * OpenAI Embeddings 入口（源 `api/embeddings.rs`）：`POST /v1/embeddings`。
  *
  * 职责只有三件事：**校验请求**（源 `validate` 的同一套规则）、**按目录选账号**（复用
- * [AccountSelector] 的优先级 + 冷却）、**原样透传上游响应体**。协议翻译一律不做 ——
- * 嵌入响应里 `data[].embedding` 可能是 float 数组也可能是 base64，重写反而会破坏
- * `encoding_format` 语义。
+ * [PassthroughForwarder] 的优先级 + 冷却 + failover）、**原样透传上游响应体**。
+ * 协议翻译一律不做 —— 嵌入响应里 `data[].embedding` 可能是 float 数组也可能是 base64，
+ * 重写反而会破坏 `encoding_format` 语义。
  */
 class EmbeddingEndpoints(private val deps: GatewayDeps, private val config: ServerConfig) {
 
-    private val selector = AccountSelector(deps.accounts, deps.cooldowns)
-    private val pipeline = GatewayPipeline(deps, config)
+    private val forwarder = PassthroughForwarder(deps, config, GatewayPipeline(deps, config))
 
     suspend fun create(call: ApplicationCall) {
         call.applyCors()
@@ -61,7 +51,16 @@ class EmbeddingEndpoints(private val deps: GatewayDeps, private val config: Serv
             checkModelScope(resolved.model, authContext.scopeModels)?.let { throw it }
             model = resolved.model
 
-            val body = forward(payload, resolved, requestId, startedAt, tracker)
+            val body = forwarder.forward(
+                payload = payload,
+                resolved = resolved,
+                requestId = requestId,
+                nowMs = startedAt,
+                tracker = tracker,
+                label = "嵌入（Embeddings）",
+                supports = { adapter, providerConfig -> adapter.supportsEmbeddings(providerConfig) },
+                send = { adapter, ctx, p -> adapter.embeddings(EmbeddingsRequest(p, ctx.upstreamModel), ctx) },
+            )
             call.respondJson(200, body)
             record(requestId, startedAt, model, tracker, true, 200, body, null, auth)
         } catch (error: GatewayError) {
@@ -75,111 +74,6 @@ class EmbeddingEndpoints(private val deps: GatewayDeps, private val config: Serv
             record(requestId, startedAt, model, tracker, false, 500, null, error, auth)
             call.respondGatewayError(error)
         }
-    }
-
-    // ───────────────────────── 转发 ─────────────────────────
-
-    private suspend fun forward(
-        payload: JsonObject,
-        resolved: com.agent2api.core.ResolvedModel,
-        requestId: String,
-        nowMs: Long,
-        tracker: AttemptTracker,
-    ): JsonObject {
-        var unsupported: GatewayError? = null
-        var lastExhausted: GatewayError? = null
-
-        for (target in resolved.targets) {
-            val adapter = deps.providers.byId(target.provider)
-                ?: throw GatewayError.providerUnavailable(target.provider)
-            val providerConfig = deps.configs.get(target.provider)
-            if (!providerConfig.enabled) throw GatewayError.providerUnavailable(target.provider)
-
-            if (!adapter.supportsEmbeddings(providerConfig)) {
-                unsupported = GatewayError(
-                    501,
-                    "模型 '${resolved.model}' 的 Provider「${target.provider}」不支持嵌入（Embeddings）接口",
-                    code = "not_implemented",
-                )
-                continue
-            }
-
-            val excluded = mutableSetOf<Long>()
-            var tokenRefreshed = false
-            var attemptError: GatewayError? = null
-
-            while (true) {
-                val candidate = selector.candidates(target.provider, target.upstreamModel, excluded, nowMs).firstOrNull()
-                if (candidate == null) {
-                    lastExhausted = pipeline.exhaustedError(target.provider, attempted = excluded.isNotEmpty(), nowMs = nowMs)
-                    break
-                }
-
-                tracker.provider = adapter.metadata.id.value
-                tracker.accountId = candidate.id
-                tracker.attempts += 1
-
-                val ctx = ProviderContext(
-                    accountId = candidate.id,
-                    credentials = ProviderCredentials(candidate.account.credentials),
-                    config = providerConfig,
-                    upstreamModel = target.upstreamModel,
-                    requestId = requestId,
-                    nowMs = nowMs,
-                )
-
-                try {
-                    return try {
-                        withTimeout(config.nonStreamTimeoutMillis) {
-                            adapter.embeddings(EmbeddingsRequest(payload, target.upstreamModel), ctx)
-                        }
-                    } catch (_: TimeoutCancellationException) {
-                        throw GatewayError(504, "非流式响应超时（${config.nonStreamTimeoutMillis / 1000} 秒）")
-                    }
-                } catch (upstream: UpstreamException) {
-                    val classified = adapter.classifyError(upstream.status, upstream.body, upstream.headers)
-                    val message = classified.messageOf() ?: upstream.message
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "upstream error (${upstream.status})"
-                    attemptError = GatewayError(
-                        status = upstream.status,
-                        message = message,
-                        retryAfterSeconds = upstream.retryAfterSeconds,
-                        upstreamCode = classified.upstreamCode(),
-                    )
-                    when (classified) {
-                        is UpstreamErrorClass.QuotaLimited -> {
-                            val retryMs = classified.retryAfterSeconds?.times(1000)
-                                ?: classified.resetAt?.let { it - nowMs }
-                            selector.markCooldown(candidate.id, target.upstreamModel, retryMs, message, nowMs)
-                            excluded += candidate.id
-                        }
-
-                        is UpstreamErrorClass.TokenExpired -> {
-                            val refreshed = if (tokenRefreshed) null else {
-                                try {
-                                    adapter.refreshCredentials(ctx.credentials, providerConfig)
-                                } catch (_: Exception) {
-                                    null
-                                }
-                            }
-                            if (refreshed != null) {
-                                tokenRefreshed = true
-                                deps.accounts.updateCredentials(candidate.id, refreshed.fields)
-                            } else {
-                                excluded += candidate.id
-                            }
-                        }
-
-                        // 嵌入请求没有可「中性化」的对话提示词：内容拦截直接原样透传。
-                        is UpstreamErrorClass.ContentBlocked -> throw attemptError
-                        is UpstreamErrorClass.Fatal -> throw attemptError
-                    }
-                }
-            }
-        }
-
-        throw unsupported ?: lastExhausted ?: GatewayError.noAccounts()
     }
 
     // ───────────────────────── 请求校验（对齐源 embeddings.rs::validate） ─────────────────────────
@@ -229,7 +123,7 @@ class EmbeddingEndpoints(private val deps: GatewayDeps, private val config: Serv
         return payload.copyWith("model", JsonPrimitive(normalizedModel))
     }
 
-    private fun validateInputItem(item: kotlinx.serialization.json.JsonElement) {
+    private fun validateInputItem(item: JsonElement) {
         when (item) {
             is JsonPrimitive -> {
                 if (item.isString) {
@@ -296,20 +190,6 @@ class EmbeddingEndpoints(private val deps: GatewayDeps, private val config: Serv
     }
 
     private fun JsonElement.intOrNull(): Int? = (this as? JsonPrimitive)?.content?.toIntOrNull()
-
-    private fun UpstreamErrorClass.messageOf(): String? = when (this) {
-        is UpstreamErrorClass.QuotaLimited -> message
-        is UpstreamErrorClass.TokenExpired -> message
-        is UpstreamErrorClass.ContentBlocked -> message
-        is UpstreamErrorClass.Fatal -> message
-    }
-
-    private fun UpstreamErrorClass.upstreamCode(): Long? = when (this) {
-        is UpstreamErrorClass.QuotaLimited -> upstreamCode
-        is UpstreamErrorClass.ContentBlocked -> upstreamCode
-        is UpstreamErrorClass.Fatal -> upstreamCode
-        is UpstreamErrorClass.TokenExpired -> null
-    }
 
     companion object {
         const val MAX_MODEL_CHARS = 256

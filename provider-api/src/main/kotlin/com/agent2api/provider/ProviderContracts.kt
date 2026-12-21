@@ -176,6 +176,12 @@ data class EmbeddingsRequest(
     val model: String,
 )
 
+/** 重排请求（`POST /v1/rerank`，Jina/Cohere 风格），[model] 为上游真名。 */
+data class RerankRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
 enum class UpstreamResponseKind { CHAT, RESPONSES, ANTHROPIC, AI_SDK_NDJSON, ANTIGRAVITY_GEMINI, IMAGES }
 
 data class RequestPolicy(
@@ -319,6 +325,13 @@ interface ProviderAdapter {
      */
     suspend fun embeddings(req: EmbeddingsRequest, ctx: ProviderContext): JsonObject =
         throw UnsupportedOperationException("provider ${metadata.id.value} 不支持嵌入接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/rerank` 转发；不支持时网关层回 501。 */
+    fun supportsRerank(config: ProviderConfig): Boolean = false
+
+    /** 转发一次重排请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
+    suspend fun rerank(req: RerankRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持重排接口")
 
     fun classifyError(status: Int, body: String, headers: Map<String, String> = emptyMap()): UpstreamErrorClass
 
