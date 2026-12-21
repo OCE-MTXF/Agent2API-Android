@@ -36,6 +36,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
     val imageEdit = ImageEditEndpoints(deps, config)
     val audio = AudioEndpoints(deps, config)
     val gemini = GeminiEndpoints(deps, chats)
+    val decisions = DecisionEndpoints(deps, config)
 
     routing {
         get("/health") {
@@ -85,6 +86,10 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/v1/audio/speech") { audio.speech(call) }
         post("/v1/audio/transcriptions") { audio.transcriptions(call) }
         post("/v1/audio/translations") { audio.translations(call) }
+
+        // 决策模型入口（源 api/decisions.rs）：客户端协议由路由决定。
+        post("/v1/decisions") { decisions.createDecisions(call) }
+        post("/v1/systemone") { decisions.createSystemOne(call) }
 
         // ── 源项目已存在、Android 版尚未实现的路由：501 ──
         notImplemented("POST", "/v1/audio/realtime")

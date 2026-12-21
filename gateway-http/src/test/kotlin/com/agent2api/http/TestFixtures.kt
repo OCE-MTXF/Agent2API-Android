@@ -12,6 +12,7 @@ import com.agent2api.core.StaticProviderConfigStore
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ChatRequestPlan
 import com.agent2api.provider.DefaultProviderRegistry
+import com.agent2api.provider.DecisionRequest
 import com.agent2api.provider.EmbeddingsRequest
 import com.agent2api.provider.ImageGenerationRequest
 import com.agent2api.provider.ImageEditRequest
@@ -183,6 +184,31 @@ class FakeProvider(
     /** 最近一次图片生成收到的原始请求体（用于断言网关补的默认值）。 */
     var lastImagePayload: JsonObject? = null
 
+    /** 是否声明支持决策接口；关掉后网关应回 501。 */
+    var decisionsSupported: Boolean = true
+
+    /** 决策接口返回的上游原始响应体。 */
+    var decisionsResponse: JsonObject = buildJsonObject {
+        put("model", JsonPrimitive("gpt-upstream"))
+        putJsonArray("answers") {
+            add(
+                buildJsonObject {
+                    put("type", JsonPrimitive("choice"))
+                    put("name", JsonPrimitive("pick_skill"))
+                    put("choice", JsonPrimitive("search_web"))
+                    put("confidence", JsonPrimitive(0.91))
+                },
+            )
+        }
+        putJsonObject("usage") {
+            put("input_tokens", JsonPrimitive(11))
+            put("output_tokens", JsonPrimitive(3))
+        }
+    }
+
+    /** 最近一次决策请求（用于断言翻译结果）。 */
+    var lastDecisionRequest: DecisionRequest? = null
+
     override suspend fun listModels(ctx: ProviderContext): List<ModelDescriptor> = emptyList()
 
     override fun supportsEmbeddings(config: ProviderConfig): Boolean = embeddingsSupported
@@ -201,6 +227,15 @@ class FakeProvider(
         calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
         throwIfScheduled(ctx)
         return rerankResponse
+    }
+
+    override fun supportsDecisions(config: ProviderConfig): Boolean = decisionsSupported
+
+    override suspend fun decisions(req: DecisionRequest, ctx: ProviderContext): JsonObject {
+        lastDecisionRequest = req
+        calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
+        throwIfScheduled(ctx)
+        return decisionsResponse
     }
 
     override fun supportsImageGeneration(config: ProviderConfig): Boolean = imageGenerationSupported
