@@ -3,6 +3,7 @@ package com.agent2api.provider.openai
 import com.agent2api.core.SseFrame
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.EmbeddingsRequest
+import com.agent2api.provider.ImageEditRequest
 import com.agent2api.provider.ImageGenerationRequest
 import com.agent2api.provider.OutboundRequest
 import com.agent2api.provider.ProviderChunk
@@ -431,6 +432,47 @@ class OpenAiCompatProviderTest {
         assertTrue(provider.supportsImageGeneration(ProviderConfig(providerId = "p")))
         assertTrue(
             !provider.supportsImageGeneration(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
+    }
+
+    @Test
+    fun imagesEditPostsMultipartWithDataUrlFile() = runTest {
+        val http = FakeHttp {
+            response(body = """{"created":1,"data":[{"b64_json":"AAA"}]}""")
+        }
+        val provider = OpenAiCompatProvider(http)
+        val inline = "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3))
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("prompt", "把背景换成蓝色")
+            put("n", 1)
+            putJsonArray("images") {
+                add(buildJsonObject { put("image_url", inline) })
+            }
+        }
+
+        val result = provider.editImages(ImageEditRequest(payload, "real-model"), context())
+
+        assertEquals(1, (result["data"] as kotlinx.serialization.json.JsonArray).size)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/images/edits", sent.url)
+        assertTrue(sent.headers["Content-Type"]!!.startsWith("multipart/form-data; boundary="))
+        val multipart = String(sent.bodyBytes!!, Charsets.ISO_8859_1)
+        assertTrue(multipart.contains("name=\"image\"; filename=\"image0.png\""))
+        assertTrue(multipart.contains("name=\"model\"") && multipart.contains("real-model"))
+        assertTrue(multipart.contains("name=\"prompt\""))
+        assertTrue(multipart.contains("name=\"n\""))
+    }
+
+    @Test
+    fun imageEditingSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsImageEditing(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsImageEditing(
                 ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
             ),
         )
