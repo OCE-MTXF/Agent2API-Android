@@ -42,7 +42,8 @@ gradle :app:assembleDebug
 | OpenAI Embeddings | `POST /v1/embeddings` | 校验规则与桌面版一致，响应体原样透传；Anthropic 协议上游回 501 |
 | Rerank 重排 | `POST /v1/rerank` | 校验规则与桌面版一致（多模态 query/documents、top_n/rank_fields 等），响应体原样透传 |
 | 图片生成 / 编辑 | `POST /v1/images/generations`、`POST /v1/images/edits` | 非流式，校验规则与桌面版一致；需显式传 `model`（Android 暂不做图片模型自动挑选）。编辑支持 multipart（`image`/`image[]` 等字段）与 JSON `images[].image_url`；JSON 只收 `data:image/...;base64` 内联图，外链参考图回 400（桌面版会安全下载回源）。`/v1/images/variations` 仍回 501 |
-| 语音合成 | `POST /v1/audio/speech` | OpenAI 兼容入站（`input`/`voice`/`response_format`/`speed`/`instructions`），上游返回的音频字节与 content-type 原样透传；桌面版无此入口，属 Android 新增能力（手机端离线朗读、听书等场景）。`transcriptions`/`translations` 仍回 501 |
+| 语音合成 | `POST /v1/audio/speech` | OpenAI 兼容入站（`input`/`voice`/`response_format`/`speed`/`instructions`），上游返回的音频字节与 content-type 原样透传；桌面版无此入口，属 Android 新增能力（手机端离线朗读、听书等场景）。`translations`/`realtime` 仍回 501 |
+| 语音转写 | `POST /v1/audio/transcriptions` | multipart 上传音频（`file` 必填，≤25MB），`model`/`language`/`prompt`/`response_format`/`temperature` 校验后转给上游，返回的 json/text/srt/vtt 字节与 content-type 原样透传；桌面版同样无此入口，属 Android 新增能力。`translations` 仍回 501 |
 | 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
 | Claude Desktop 3P | `GET /claude-desktop/v1/models`、`POST /claude-desktop/v1/messages` | 供 Claude Desktop 的 3P 自定义上游使用：模型列表里的非 Claude 模型会编码成 `claude-fable-a2a-<hex>x` 路由 ID，对话入口再解码还原；请求里的 `[1m]` 后缀会被剥掉，未知的编码 ID 直接 404 |
 | Google Gemini | `GET /v1beta/models`、`GET /v1beta/models/{model}`、`POST /v1beta/models/{model}:generateContent`、`POST /v1beta/models/{model}:countTokens` | Gemini 原生入口：`contents`/`systemInstruction`/`functionCall`/`inlineData` 与 OpenAI 口径互转，错误统一 `{error:{code,message,status}}` 信封；Key 支持 `?key=` 或 `x-goog-api-key`（不区分大小写）；`streamGenerateContent` 仍回 501 |

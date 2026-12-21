@@ -206,6 +206,30 @@ class SpeechAudio(
     val contentType: String? = null,
 )
 
+/** 语音转写请求里客户端上传的音频文件（`multipart/form-data` 的 `file` 部分）。 */
+class AudioFilePart(
+    val filename: String,
+    val contentType: String?,
+    val bytes: ByteArray,
+)
+
+/**
+ * 语音转写请求（`POST /v1/audio/transcriptions`）。
+ *
+ * [fields] 是除 `file` 之外的表单字段（`model`、`language`、`prompt`、`response_format`、`temperature`），
+ * 其中 `model` 仍是**客户端**看到的名字，适配器负责改写成 [ProviderContext.upstreamModel]。
+ */
+data class TranscriptionRequest(
+    val fields: JsonObject,
+    val file: AudioFilePart,
+)
+
+/** 语音转写的上游结果：原始响应字节 + 上游给的 MIME（为空时由入口按 `response_format` 推断）。 */
+class TranscriptionResult(
+    val bytes: ByteArray,
+    val contentType: String? = null,
+)
+
 enum class UpstreamResponseKind { CHAT, RESPONSES, ANTHROPIC, AI_SDK_NDJSON, ANTIGRAVITY_GEMINI, IMAGES }
 
 data class RequestPolicy(
@@ -379,6 +403,13 @@ interface ProviderAdapter {
     /** 转发一次语音合成请求，返回上游原始音频字节；非 2xx 抛 [UpstreamException]。 */
     suspend fun speech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio =
         throw UnsupportedOperationException("provider ${metadata.id.value} 不支持语音合成接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/audio/transcriptions` 转发；不支持时网关层回 501。 */
+    fun supportsTranscription(config: ProviderConfig): Boolean = false
+
+    /** 转发一次语音转写请求（multipart），返回上游原始响应字节；非 2xx 抛 [UpstreamException]。 */
+    suspend fun transcribe(req: TranscriptionRequest, ctx: ProviderContext): TranscriptionResult =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持语音转写接口")
 
     fun classifyError(status: Int, body: String, headers: Map<String, String> = emptyMap()): UpstreamErrorClass
 
