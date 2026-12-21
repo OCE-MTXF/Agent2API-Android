@@ -1,6 +1,7 @@
 package com.agent2api.http
 
 import com.agent2api.core.ClientProtocol
+import com.agent2api.core.ClaudeDesktopModels
 import com.agent2api.core.GatewayError
 import com.agent2api.core.NonStreamResponses
 import com.agent2api.core.ProtocolTranslator
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Chat / Responses / Anthropic Messages 三种入口的统一实现。
@@ -31,7 +33,7 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
 
     private val pipeline = GatewayPipeline(deps, config)
 
-    suspend fun chat(call: ApplicationCall, protocol: ClientProtocol) {
+    suspend fun chat(call: ApplicationCall, protocol: ClientProtocol, claudeDesktop: Boolean = false) {
         call.applyCors()
         val startedAt = deps.clock()
         val tracker = AttemptTracker()
@@ -45,7 +47,9 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
             requestId = call.resolveRequestId(deps)
             call.response.header(ServerConfig.REQUEST_ID_HEADER, requestId)
 
-            val body = translate(protocol, parseJsonBody(call.receiveBodyText(config.maxBodyBytes)))
+            val inbound = parseJsonBody(call.receiveBodyText(config.maxBodyBytes))
+            val desktopBody = if (claudeDesktop && inbound is JsonObject) normalizeClaudeDesktopModel(inbound) else inbound
+            val body = translate(protocol, desktopBody)
             val resolved = deps.catalogProvider.current().resolve(body.str("model"))
             ProtocolTranslator.checkModelLength(resolved.model)
             checkModelScope(resolved.model, auth.scopeModels)?.let { throw it }
@@ -86,6 +90,15 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
             record(requestId, startedAt, protocol, model, stream, tracker, false, 500, null, error, authRecord)
             call.respondGatewayError(error, protocol, startedAt)
         }
+    }
+
+    /** `/claude-desktop/v1/messages` 的模型名归一：编码 ID 还原、剥 `[1m]`、角色名回落。 */
+    private fun normalizeClaudeDesktopModel(payload: JsonObject): JsonObject {
+        val catalog = deps.catalogProvider.current()
+        val raw = payload.str("model") ?: return payload
+        val normalized = ClaudeDesktopModels.normalizeRequestModel(raw, catalog.openModelIds, catalog.defaultModel)
+        if (normalized.isEmpty() || normalized == raw) return payload
+        return JsonObject(payload + ("model" to JsonPrimitive(normalized)))
     }
 
     suspend fun countTokens(call: ApplicationCall, protocol: ClientProtocol) {
