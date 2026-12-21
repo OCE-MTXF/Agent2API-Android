@@ -82,9 +82,9 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/v1/images/edits") { imageEdit.edit(call) }
         post("/v1/audio/speech") { audio.speech(call) }
         post("/v1/audio/transcriptions") { audio.transcriptions(call) }
+        post("/v1/audio/translations") { audio.translations(call) }
 
         // ── 源项目已存在、Android 版尚未实现的路由：501 ──
-        notImplemented("POST", "/v1/audio/translations")
         notImplemented("POST", "/v1/audio/realtime")
         notImplemented("GET", "/v1/audio/realtime/ws")
         notImplemented("POST", "/v1/realtime")

@@ -191,4 +191,44 @@ class TranscriptionsTest {
         assertEquals(HttpStatusCode.BadRequest, response.status)
         assertTrue(response.bodyAsText().contains("bad audio"))
     }
+
+    @Test
+    fun translationsReuseTheSamePipeline() = testApplication {
+        val stats = RecordingStats()
+        val provider = FakeProvider()
+        application { gatewayModule(testDeps(provider = provider, stats = stats), ServerConfig()) }
+
+        val response = client.post("/v1/audio/translations") {
+            sendForm(listOf("model" to "gpt-test", "prompt" to "翻译成英文"), byteArrayOf(9, 8, 7))
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertArrayEquals(provider.transcriptionBytes, response.bodyAsBytes())
+        assertEquals("audio_translation", stats.stats.single().protocol)
+    }
+
+    @Test
+    fun translationsRejectLanguageField() = testApplication {
+        application { gatewayModule(testDeps(), ServerConfig()) }
+
+        val response = client.post("/v1/audio/translations") {
+            sendForm(listOf("model" to "gpt-test", "language" to "zh"), byteArrayOf(1))
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertTrue(response.bodyAsText().contains("当前语音翻译不支持参数 language"))
+    }
+
+    @Test
+    fun translationsReturn501WhenUnsupported() = testApplication {
+        val provider = FakeProvider()
+        provider.transcriptionSupported = false
+        application { gatewayModule(testDeps(provider = provider), ServerConfig()) }
+
+        val response = client.post("/v1/audio/translations") {
+            sendForm(listOf("model" to "gpt-test"), byteArrayOf(1))
+        }
+
+        assertEquals(HttpStatusCode.NotImplemented, response.status)
+    }
 }
