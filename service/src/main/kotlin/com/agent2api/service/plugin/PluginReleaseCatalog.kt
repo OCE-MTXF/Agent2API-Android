@@ -29,12 +29,8 @@ object PluginReleaseCatalog {
 
     private const val API = "https://api.github.com/repos/Agent2Builder/agent2api-providers-releases/releases?per_page=40"
 
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .build()
-    }
+    /** 目录请求同样走插件出口（跟随设置页「上游代理」）。 */
+    private val client: OkHttpClient get() = PluginEgress.client()
 
     /** 拉取最近若干次发布；网络失败时抛出异常，由界面转成提示文本。 */
     fun fetch(): List<WasmAsset> {

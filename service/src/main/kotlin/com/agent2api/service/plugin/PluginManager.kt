@@ -82,10 +82,8 @@ class PluginManager(
     private val root = File(context.applicationContext.filesDir, "plugins")
     private val cacheRoot = File(context.applicationContext.cacheDir, "plugin-downloads")
     private val appContext = context.applicationContext
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .build()
+    /** 插件下载与宿主网络共用的出口客户端（跟随设置页「上游代理」）。 */
+    private val client: OkHttpClient get() = PluginEgress.client()
 
     private val loaded = ConcurrentHashMap<String, Loaded>()
     private val locks = ConcurrentHashMap<String, Mutex>()
@@ -112,6 +110,14 @@ class PluginManager(
     }
 
     suspend fun scan() = withContext(Dispatchers.IO) {
+        // 插件子系统在网关未启动时也会联网（市场目录、插件下载），这里按最新设置刷新出口代理。
+        runCatching {
+            PluginEgress.update(
+                com.agent2api.http.UpstreamProxy.parse(
+                    storage.setting(com.agent2api.core.GatewaySettingKeys.UPSTREAM_PROXY_URL, ""),
+                ),
+            )
+        }
         root.mkdirs()
         val list = ArrayList<PluginProvider>()
         root.listFiles()?.sortedBy { it.name }?.forEach { dir ->
