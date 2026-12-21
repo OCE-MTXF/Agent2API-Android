@@ -2,9 +2,9 @@
 
 安卓版与桌面端共用同一套提供商 WASM 插件（`agent2api-wasm-<id>`，ABI 版本 1）。宿主的 manifest 能力（`requires`）决定插件能否启动；缺失能力会在插件页红色列出并禁止自检。
 
-当前 **25 / 34** 家能力齐全（`requires` 无缺口），其中 `accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`、`cline-free` 等只用宿主通用协议；其余家额外声明了登录或桌面端能力，安卓端以「已实现 / 兼容占位」方式逐个放行，仍有 **9 家**存在缺口。
+当前 **26 / 34** 家能力齐全（`requires` 无缺口），其中 `accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`、`cline-free` 等只用宿主通用协议；其余家额外声明了登录或桌面端能力，安卓端以「已实现 / 兼容占位」方式逐个放行，仍有 **8 家**存在缺口。
 
-宿主已声明的能力（41）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、login.managed.v1、login.loopback.v1、credential.kiro-external-refresh.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1、login.codearts.v1、http.codearts-session.v1、login.captcha.geetest.v1、login.captcha.alicom4.v1、login.captcha.aliyun.v1。
+宿主已声明的能力（42）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、login.sms.alicom4.v1、login.managed.v1、login.loopback.v1、credential.kiro-external-refresh.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1、login.codearts.v1、http.codearts-session.v1、login.captcha.geetest.v1、login.captcha.alicom4.v1、login.captcha.aliyun.v1。
 
 > `checkin.rolling.v1`、`tasks.v1`、`images.v1`、`protocol.convert.v1` 属于宿主承担契约的能力：安卓端没有签到、任务、生图入口，协议转换由宿主自己的编码器完成，插件不会在这些路径上被调用。对纯聊天场景是安全的，但不等于完整实现。
 
@@ -22,7 +22,9 @@
 
 > `login.codearts.v1` / `http.codearts-session.v1` 已实现（`CodeArtsLogin`、`CodeArtsSession`）：宿主在 `127.0.0.1` 上起一次性回环接收华为云授权回调（只接受 `/oauth/callback`、拒绝外来端口/host/scheme 与重复参数），用 PKCE + DPoP（ES256）把授权码换成 STS 临时凭据并向 `caller-identity` 查身份；无回调时按插件给的 ticket 走临时登录兜底（约一小时到期）。会话心跳按账号身份限三路并发、每 30 秒 `busy`，结束发一次 `idle`。
 
-> `login.captcha.geetest.v1` / `login.captcha.alicom4.v1` / `login.captcha.aliyun.v1` 已实现（`LoginCaptcha`、`LoginInteractions`）：交互式登录声明了人机验证时，账号对话框内嵌 WebView 渲染第三方组件（极验 `gt.js`、阿里云 `ct4.js`、`AliyunCaptcha.js`，由官方 CDN 加载，需联网），结果经 JS 桥回传；宿主按桌面 `plugin_host/wasm/login.rs` 同一套规则校验声明与提交（步骤归属、必填/选项、验证码结果结构），提交按钮在验证完成前禁用。验证码组件加载失败会提示重试。`codar` 还需要 `login.sms.alicom4.v1`（短信验证码侧的 challenge），暂未支持。
+> `login.captcha.geetest.v1` / `login.captcha.alicom4.v1` / `login.captcha.aliyun.v1` 已实现（`LoginCaptcha`、`LoginInteractions`）：交互式登录声明了人机验证时，账号对话框内嵌 WebView 渲染第三方组件（极验 `gt.js`、阿里云 `ct4.js`、`AliyunCaptcha.js`，由官方 CDN 加载，需联网），结果经 JS 桥回传；宿主按桌面 `plugin_host/wasm/login.rs` 同一套规则校验声明与提交（步骤归属、必填/选项、验证码结果结构），提交按钮在验证完成前禁用。验证码组件加载失败会提示重试。
+
+> `login.sms.alicom4.v1` 已实现（`PluginSmsLogin`）：短信链路里插件回 `status=captcha` 时，宿主解析 `challenge`（`alicom4` / `aliyun` / `geetest`），校验插件声明的能力（`alicom4` 需 `login.sms.alicom4.v1` 或 `login.captcha.alicom4.v1`，`aliyun` 需 `login.captcha.aliyun.v1`），在短信表单内嵌 WebView 完成验证，结果随 `login.sms.send` / `verify` 的 `captcha` 参数交给插件；外部验证链接回包明确报「暂不支持」。
 
 | 提供商 | 缺失能力数 | 缺少的能力 |
 | --- | --- | --- |
@@ -59,22 +61,20 @@
 | `monkeycode-intl` | 2 | http.managed-task.v1<br>crypto.monkeycode-cap.v1 |
 | `zcode` | 2 | verification.account.v1<br>verification.claim.v1 |
 | `zcode-intl` | 2 | verification.account.v1<br>verification.claim.v1 |
-| `codar` | 1 | login.sms.alicom4.v1 |
+| `codar` | 0 | 可用（短信验证码登录 + alicom4 人机验证） |
 
 ## 桌面端专属能力（安卓无法真实提供）
 
 - `native.helpers.v1` / `desktop.credentials.v1`：读取桌面客户端本地凭证与系统钥匙串。
 - `desktop.launch.v1`：拉起桌面程序。
-- `login.sms.alicom4.v1`：短信验证码登录过程中由插件下发 alicom4 人机验证 challenge（`login.captcha.*` 的 WebView 已支持，但短信链路尚未接入该挑战结构）。
 - `http.*-turn.v1` / `crypto.*` / `claim.*` / `verification.*`：依赖主程序模拟客户端私有接口、私有加密或验证码换券。
 - `antigravity.acp.v1`：依赖本机 `agy` CLI 的 ACP。
 - `resources.cookie-file.v1`：读取本机浏览器 Cookie 数据库（安卓用户机器上没有那份库）。
 
 ## 后续可补齐的宿主能力
 
-1. `login.sms.alicom4.v1`：短信登录链路里渲染 alicom4 challenge 并把 ticket 透传给插件的 `admin.action`。
-2. `http.managed-task.v1` / `crypto.*` / `claim.*` / `verification.*`：提供商专属接口。
-3. `http.catpaw-turn.v1`：需要把桌面端的 catpaw 回合引擎（约 5600 行 Rust）移植为 Kotlin。
+1. `http.managed-task.v1` / `crypto.*` / `claim.*` / `verification.*`：提供商专属接口。
+2. `http.catpaw-turn.v1`：需要把桌面端的 catpaw 回合引擎（约 5600 行 Rust）移植为 Kotlin。
 
 ## 插件登录怎么用
 
@@ -86,17 +86,16 @@
 - 插件走托管回环（`login.managed.v1` / `login.loopback.v1`）→ 宿主起 `127.0.0.1` 监听，把 `flowId`、回调地址、`oauthState` 交给插件，系统浏览器授权后自动捕获回调。`kiro` 的门户授权返回多个登录方式时会先在对话框里选择，再进入下一段（AWS IdP）授权。
 - 插件报错（缺少桌面能力、上游拒绝等）时原文显示在对话框中，不会被吞掉；也可以到「插件 → 详情 → 自检」看具体原因。
 
-声明了 `login.sms.v1` 的 Provider（目前 `autoclaw`、`loomy`）还会多出 **短信验证码登录（实验）** 入口：填国家码与手机号 → 发送验证码 → 填验证码登录，成功后账号自动落库。
+声明了 `login.sms.v1` 的 Provider（目前 `autoclaw`、`loomy`、`codar`）还会多出 **短信验证码登录（实验）** 入口：填国家码与手机号 → 发送验证码 →（插件要求时）完成人机验证 → 填验证码登录，成功后账号自动落库。
 
 凭据落库后，后续对话请求由插件自己读取 `credentials`，与内置 Provider 行为一致；`external-idp` 凭据的续期由宿主的 `credential.kiro-external-refresh.v1` 代劳。
 
-## 其余 9 家：逐家缺口
+## 其余 8 家：逐家缺口
 
 | Provider | 缺少的能力 | 声明的桌面 helper | 托管登录 profile |
 | --- | --- | --- | --- |
 | `antigravity` | `antigravity.acp.v1` | — | — |
 | `catpaw` | `http.catpaw-turn.v1` | `desktop.credentials.catpaw.v1` | `catpaw.passport.v1` |
-| `codar` | `login.captcha.alicom4.v1`<br>`login.sms.alicom4.v1` | `desktop.credentials.codar.v1` | — |
 | `doubaowork` | `claim.doubao-tasks.v1`<br>`http.doubao-turn.v1` | `desktop.credentials.doubaowork.v1` | — |
 | `kuku` | `resources.cookie-file.v1` | `desktop.credentials.kuku.v1` | — |
 | `monkeycode` / `monkeycode-intl` | `http.managed-task.v1`<br>`crypto.monkeycode-cap.v1` | — | — |
@@ -104,11 +103,10 @@
 
 结论（按可移植性排序）：
 
-1. **需要短信侧人机验证**：`codar`（短信登录里的 alicom4 challenge；渲染组件已具备，短信链路未接）。
-2. **依赖本地资源或本地程序**：`kuku` 读本机浏览器 Cookie 库；`antigravity` 依赖本机 `agy` CLI 的 ACP。
-3. **依赖私有协议或私有加密**：`doubaowork`、`monkeycode`（`*-turn` / 私有加密）、`zcode`（验证码换券）；`catpaw` 需要移植整套回合引擎。
+1. **依赖本地资源或本地程序**：`kuku` 读本机浏览器 Cookie 库；`antigravity` 依赖本机 `agy` CLI 的 ACP。
+2. **依赖私有协议或私有加密**：`doubaowork`、`monkeycode`（`*-turn` / 私有加密）、`zcode`（验证码换券）；`catpaw` 需要移植整套回合引擎。
 
-这几类都不是「补一个通用宿主方法」能解决的；安卓端要么逐家移植主程序逻辑（每家几百到上千行 Rust ↔ Kotlin），要么在「账号」页用 OpenAI 兼容配置接入同类上游。当前剧本：**25 家开箱即用（含 kiro 双段授权与外部续期、codearts 华为云授权、astudio / autoclaw-intl 人机验证登录）+ 若干短信/表单登录 + 其余按上表原因明确标注**。
+这几类都不是「补一个通用宿主方法」能解决的；安卓端要么逐家移植主程序逻辑（每家几百到上千行 Rust ↔ Kotlin），要么在「账号」页用 OpenAI 兼容配置接入同类上游。当前剧本：**26 家开箱即用（含 kiro 双段授权与外部续期、codearts 华为云授权、astudio / autoclaw-intl / codar 人机验证登录）+ 若干短信/表单登录 + 其余按上表原因明确标注**。
 
 ## 插件安装入口
 
