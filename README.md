@@ -36,7 +36,7 @@ gradle :app:assembleDebug
 | 入口 | 路径 | 说明 |
 | --- | --- | --- |
 | OpenAI Chat | `POST /v1/chat/completions` | 含流式 `stream: true` |
-| OpenAI Responses | `POST /v1/responses` | 含流式事件与 `previous_response_id` 会话续写 |
+| OpenAI Responses | `POST /v1/responses`、`WS /v1/responses` | 含流式事件与 `previous_response_id` 会话续写；WebSocket 入口为 Android 新增（手机端长连接省电），支持 `response.create` 文本帧、`previous_response_id` 仅认本连接历史、`generate:false` 预热，普通 GET 回 426 |
 | Anthropic Messages | `POST /anthropic/v1/messages` | 含 `anthropic-version` 校验 |
 | 计数 | `POST /v1/messages/count_tokens` | 估算 token 数 |
 | OpenAI Embeddings | `POST /v1/embeddings` | 校验规则与桌面版一致，响应体原样透传；Anthropic 协议上游回 501 |

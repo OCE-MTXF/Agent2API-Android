@@ -35,6 +35,46 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
 
     private val pipeline = GatewayPipeline(deps, config)
 
+    /** `/v1/responses` WebSocket 单轮：复用同一条翻译 / 账号调度 / 统计链路。 */
+    suspend fun responsesWsTurn(
+        body: JsonObject,
+        resolved: com.agent2api.core.ResolvedModel,
+        requestId: String,
+        startedAt: Long,
+        tracker: AttemptTracker,
+    ): ChatOutcome = pipeline.forward(
+        request = com.agent2api.provider.ChatRequest(payload = body, model = resolved.model, stream = true),
+        resolved = resolved,
+        requestId = requestId,
+        nowMs = startedAt,
+        tracker = tracker,
+    )
+
+    /** WS 单轮结束后的请求统计（与 HTTP 入口共用一条记录口径）。 */
+    suspend fun responsesWsRecord(
+        requestId: String,
+        startedAt: Long,
+        model: String,
+        tracker: AttemptTracker,
+        success: Boolean,
+        status: Int,
+        usage: ProviderUsage?,
+        error: GatewayError?,
+        auth: AuthContext?,
+    ) = record(
+        requestId = requestId,
+        startedAt = startedAt,
+        protocol = ClientProtocol.RESPONSES,
+        model = model,
+        stream = true,
+        tracker = tracker,
+        success = success,
+        status = status,
+        usage = usage,
+        error = error,
+        auth = auth,
+    )
+
     suspend fun chat(call: ApplicationCall, protocol: ClientProtocol, claudeDesktop: Boolean = false) {
         call.applyCors()
         val startedAt = deps.clock()
