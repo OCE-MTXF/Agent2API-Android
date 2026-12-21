@@ -1,13 +1,18 @@
 package com.agent2api.ui
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,6 +55,8 @@ import com.agent2api.service.plugin.PluginAccountWriter
 import com.agent2api.service.plugin.PluginManagerInvoker
 import com.agent2api.service.plugin.PluginSmsLogin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -58,6 +65,9 @@ import kotlinx.serialization.json.buildJsonObject
 
 /** 内置 Provider id：OpenAI 兼容适配器的默认配置行。 */
 private const val BUILTIN_PROVIDER_ID = OpenAiCompatProvider.ID
+
+/** 支持导入官方客户端 Cookie 数据库的插件 Provider（桌面端同款限制，见 CookieDatabase）。 */
+private const val COOKIE_IMPORT_PROVIDER = "kuku"
 
 @Composable
 fun AccountsScreen() {
@@ -90,7 +100,9 @@ fun AccountsScreen() {
 
     val pluginProviders by GatewayRuntime.plugins().providers.collectAsState()
     val smsProviders = remember(pluginProviders) {
-        pluginProviders.filter { "login.sms.v1" in it.capabilities }.map { it.id }.toSet()
+        pluginProviders
+            .filter { "login.sms.v1" in it.capabilities }
+            .associate { it.id to it.capabilities.toSet() }
     }
     val providerIds = remember(configs, pluginProviders) {
         (pluginProviders.map { it.id } + configs.map { it.providerId } + BUILTIN_PROVIDER_ID).distinct()
@@ -218,7 +230,7 @@ fun AccountsScreen() {
             pluginProviders = emptySet(),
             pluginLoginOrigins = emptyMap(),
             pluginLogin = null,
-            pluginSmsProviders = emptySet(),
+            pluginSmsProviders = emptyMap(),
             onSmsAccount = { _, _ -> },
             onSaved = { editing = null },
             onDismiss = { editing = null },
@@ -497,7 +509,7 @@ private fun AccountDialog(
     pluginProviders: Set<String>,
     pluginLoginOrigins: Map<String, List<String>>,
     pluginLogin: PluginLoginCoordinator?,
-    pluginSmsProviders: Set<String>,
+    pluginSmsProviders: Map<String, Set<String>>,
     onSmsAccount: suspend (provider: String, account: JsonObject) -> Unit,
     onSaved: () -> Unit,
     onDismiss: () -> Unit,
@@ -522,9 +534,20 @@ private fun AccountDialog(
     var smsBusy by remember { mutableStateOf(false) }
     var smsStatus by remember { mutableStateOf<String?>(null) }
     var smsError by remember { mutableStateOf<String?>(null) }
+    var smsChallenge by remember { mutableStateOf<JsonObject?>(null) }
+    var smsCaptcha by remember { mutableStateOf<JsonObject?>(null) }
+    var smsCaptchaReload by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val smsLogin = remember { PluginSmsLogin(PluginManagerInvoker(GatewayRuntime.plugins())) }
+
+    /** 插件在短信链路里回的人机验证 challenge：交给 WebView 渲染，结果通过 `smsCaptcha` 回传。 */
+    fun applySmsChallenge(challenge: JsonElement) {
+        smsChallenge = challenge as? JsonObject
+        smsCaptcha = null
+        smsCaptchaReload++
+        smsError = null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -646,6 +669,46 @@ private fun AccountDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
+                    if (provider == COOKIE_IMPORT_PROVIDER) {
+                        // 库库官方客户端把 Baidu 系 Cookie 存在本地 .db 里；桌面端据此导入，
+                        // 安卓端在系统文件选择器里挑出同一个库交给宿主解析（见 CookieDatabase）。
+                        val cookiePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                            if (uri != null) {
+                                pluginBusy = true
+                                pluginStatus = "正在导入 Cookie 数据库…"
+                                pluginError = null
+                                scope.launch {
+                                    try {
+                                        val bytes = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                            }.getOrNull()
+                                        }
+                                        if (bytes == null) {
+                                            pluginError = "读取文件失败，请重新选择"
+                                        } else {
+                                            when (val step = pluginLogin.importCookieFile(provider, bytes)) {
+                                                is PluginLoginCoordinator.Step.Done -> {
+                                                    pluginStatus = "导入成功，已保存账号"
+                                                    onSaved()
+                                                }
+                                                is PluginLoginCoordinator.Step.Failed -> pluginError = step.message
+                                                else -> pluginError = "导入未完成，请先在桌面端完成登录"
+                                            }
+                                        }
+                                    } catch (error: Throwable) {
+                                        pluginError = error.message ?: "导入 Cookie 数据库失败"
+                                    } finally {
+                                        pluginBusy = false
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(
+                            enabled = !pluginBusy,
+                            onClick = { cookiePicker.launch(arrayOf("*/*")) },
+                        ) { Text("导入库库客户端 Cookie 库（.db）") }
+                    }
                 }
                 if (account == null && provider in pluginSmsProviders) {
                     if (!smsOpen) {
@@ -680,9 +743,28 @@ private fun AccountDialog(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            val smsSpec = remember(smsChallenge) { parseLoginCaptcha(smsChallenge) }
+                            if (smsChallenge != null && smsSpec != null) {
+                                androidx.compose.runtime.key(smsCaptchaReload) {
+                                    LoginCaptchaView(
+                                        spec = smsSpec,
+                                        modifier = Modifier.fillMaxWidth().height(300.dp),
+                                        onVerified = { smsCaptcha = it },
+                                        onClose = { smsCaptchaReload++ },
+                                        onError = { smsCaptchaReload++ },
+                                    )
+                                }
+                            } else if (smsChallenge != null) {
+                                Text(
+                                    "插件下发的人机验证格式无法识别",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedButton(
-                                    enabled = !smsBusy && smsPhone.isNotBlank(),
+                                    enabled = !smsBusy && smsPhone.isNotBlank() &&
+                                        (smsChallenge == null || smsCaptcha != null),
                                     onClick = {
                                         smsBusy = true
                                         smsError = null
@@ -691,10 +773,14 @@ private fun AccountDialog(
                                             try {
                                                 when (
                                                     val result = smsLogin.send(
-                                                        target = PluginSmsLogin.Target(provider),
+                                                        target = PluginSmsLogin.Target(
+                                                            provider,
+                                                            capabilities = pluginSmsProviders[provider].orEmpty(),
+                                                        ),
                                                         phone = smsPhone.trim(),
                                                         countryCode = smsCountry.trim(),
                                                         ticket = smsTicket,
+                                                        captcha = smsCaptcha,
                                                     )
                                                 ) {
                                                     is PluginSmsLogin.Result.Sent -> {
@@ -707,8 +793,8 @@ private fun AccountDialog(
                                                         onSmsAccount(provider, result.account)
                                                         onSaved()
                                                     }
-                                                    is PluginSmsLogin.Result.Challenge -> smsError =
-                                                        "插件要求先完成人机验证，暂不支持：${result.challenge.toString().take(120)}"
+                                                    is PluginSmsLogin.Result.Challenge ->
+                                                        applySmsChallenge(result.challenge)
                                                     is PluginSmsLogin.Result.Failed -> smsError = result.message
                                                 }
                                             } catch (error: Throwable) {
@@ -721,7 +807,8 @@ private fun AccountDialog(
                                 ) { Text("发送验证码") }
                                 Column(Modifier.weight(1f)) {}
                                 Button(
-                                    enabled = !smsBusy && smsSent && smsCode.isNotBlank(),
+                                    enabled = !smsBusy && smsSent && smsCode.isNotBlank() &&
+                                        (smsChallenge == null || smsCaptcha != null),
                                     onClick = {
                                         smsBusy = true
                                         smsError = null
@@ -730,11 +817,15 @@ private fun AccountDialog(
                                             try {
                                                 when (
                                                     val result = smsLogin.verify(
-                                                        target = PluginSmsLogin.Target(provider),
+                                                        target = PluginSmsLogin.Target(
+                                                            provider,
+                                                            capabilities = pluginSmsProviders[provider].orEmpty(),
+                                                        ),
                                                         phone = smsPhone.trim(),
                                                         countryCode = smsCountry.trim(),
                                                         code = smsCode.trim(),
                                                         ticket = smsTicket,
+                                                        captcha = smsCaptcha,
                                                     )
                                                 ) {
                                                     is PluginSmsLogin.Result.Done -> {
@@ -742,8 +833,8 @@ private fun AccountDialog(
                                                         onSmsAccount(provider, result.account)
                                                         onSaved()
                                                     }
-                                                    is PluginSmsLogin.Result.Challenge -> smsError =
-                                                        "插件要求先完成人机验证，暂不支持：${result.challenge.toString().take(120)}"
+                                                    is PluginSmsLogin.Result.Challenge ->
+                                                        applySmsChallenge(result.challenge)
                                                     is PluginSmsLogin.Result.Failed -> smsError = result.message
                                                     is PluginSmsLogin.Result.Sent -> smsStatus = "验证码已重新发送"
                                                 }
@@ -794,11 +885,11 @@ private fun AccountDialog(
                 pluginSession = null
                 scope.launch { pluginLogin?.cancel() }
             },
-            onSubmit = { inputs ->
+            onSubmit = { inputs, captcha ->
                 pluginBusy = true
                 pluginError = null
                 scope.launch {
-                    when (val step = pluginLogin?.submit(session, inputs)) {
+                    when (val step = pluginLogin?.submit(session, inputs, captcha)) {
                         is PluginLoginCoordinator.Step.Done -> {
                             pluginSession = null
                             pluginStatus = "登录成功，已保存账号"
@@ -837,18 +928,26 @@ private fun pluginMessage(description: JsonElement?): String? {
         .firstNotNullOfOrNull { key -> (obj[key] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } }
 }
 
+/** 该登录步骤声明的人机验证（`login.captcha.*`）；无则返回 null。 */
+private fun pluginCaptcha(description: JsonElement?): LoginCaptchaSpec? =
+    parseLoginCaptcha((description as? JsonObject)?.get("captcha"))
+
+
 @Composable
 private fun PluginLoginStepDialog(
     session: PluginLoginCoordinator.Interaction,
     busy: Boolean,
     error: String?,
     onDismiss: () -> Unit,
-    onSubmit: (JsonObject) -> Unit,
+    onSubmit: (inputs: JsonObject, captcha: JsonObject?) -> Unit,
 ) {
     val description = session.description
     val fields = remember(description) { pluginFields(description) }
     val message = remember(description) { pluginMessage(description) }
+    val captcha = remember(description) { pluginCaptcha(description) }
     var values by remember(description) { mutableStateOf(fields.associate { it.name to "" }) }
+    var captchaResult by remember(description) { mutableStateOf<JsonObject?>(null) }
+    var captchaReload by remember(description) { mutableIntStateOf(0) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("插件登录") },
@@ -874,17 +973,45 @@ private fun PluginLoginStepDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                captcha?.let { spec ->
+                    val result = captchaResult
+                    if (result == null) {
+                        androidx.compose.runtime.key(captchaReload) {
+                            LoginCaptchaView(
+                                spec = spec,
+                                onVerified = { captchaResult = it },
+                                onClose = { captchaReload++ },
+                                onError = { captchaReload++ },
+                            )
+                        }
+                        Text(
+                            "请先完成上方的人机验证，再提交登录信息。验证码组件由第三方加载，需要联网。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            "✓ 人机验证已通过",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 error?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy, onClick = {
-                onSubmit(buildJsonObject {
-                    values.forEach { (key, value) -> if (value.isNotBlank()) put(key, JsonPrimitive(value)) }
-                })
-            }) { Text(if (busy) "提交中…" else "提交") }
+            TextButton(
+                enabled = !busy && (captcha == null || captchaResult != null),
+                onClick = {
+                    val inputs = buildJsonObject {
+                        values.forEach { (key, value) -> if (value.isNotBlank()) put(key, JsonPrimitive(value)) }
+                    }
+                    onSubmit(inputs, captchaResult)
+                },
+            ) { Text(if (busy) "提交中…" else "提交") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )

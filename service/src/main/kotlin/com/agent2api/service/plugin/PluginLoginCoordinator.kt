@@ -6,7 +6,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 
 /**
  * 把插件式登录接到存储：发起 → （声明式交互 | 浏览器授权）→ 轮询 → 落库账号。
@@ -123,9 +125,21 @@ class PluginLoginCoordinator(
         return Step.Pending
     }
 
-    /** 提交一次交互输入；`Done` 表示登录完成，`Continue` 带下一步描述。 */
-    suspend fun submit(interaction: Interaction, inputs: JsonObject): Step {
-        return when (val polled = flow.submit(interaction.providerId, interaction.flow, interaction.description, inputs, JsonNull)) {
+    /** 提交一次交互输入；[captcha] 为界面里完成人机验证后的结果（`login.captcha.*`）。 */
+    suspend fun submit(
+        interaction: Interaction,
+        inputs: JsonObject,
+        captcha: JsonElement? = null,
+    ): Step {
+        return when (
+            val polled = flow.submit(
+                interaction.providerId,
+                interaction.flow,
+                interaction.description,
+                inputs,
+                captcha ?: JsonNull,
+            )
+        ) {
             is PluginLoginFlow.Poll.Done -> {
                 lastFlow = null
                 Step.Done(store(interaction.providerId, polled.account))
@@ -143,6 +157,39 @@ class PluginLoginCoordinator(
         val (provider, flowId) = lastFlow ?: return
         lastFlow = null
         flow.cancel(provider, flowId)
+    }
+
+    /**
+     * 导入库库（kuku）官方客户端的 Cookie 数据库。
+     *
+     * 文件字节只交给宿主：`account.normalize` 带 `source.kind=file_base64` 时宿主先预读，
+     * 插件通过 `resource.cookie-file.take` 一次性拿到 Cookie 列表（见 [CookieDatabase]）。
+     * 插件回的 `NormalizedAccount` 直接落库，与网页登录的结果同构。
+     */
+    suspend fun importCookieFile(providerId: String, bytes: ByteArray): Step {
+        val content = java.util.Base64.getEncoder().encodeToString(bytes)
+        val params = buildJsonObject {
+            put("provider", providerId)
+            put(
+                "source",
+                buildJsonObject {
+                    put("kind", "file_base64")
+                    put("content", content)
+                },
+            )
+        }
+        val reply = try {
+            invoker.invoke(providerId, "account.normalize", params, 0L)
+        } catch (error: Throwable) {
+            return Step.Failed(error.message ?: "导入 Cookie 数据库失败")
+        }
+        val obj = reply as? JsonObject ?: return Step.Failed("插件返回的账号无效")
+        (obj["error"] as? JsonPrimitive)?.content?.let { return Step.Failed(it) }
+        val account = (obj["account"] as? JsonObject) ?: obj
+        if ((account["secret"] as? JsonObject) == null && (account["public"] as? JsonObject) == null) {
+            return Step.Failed((obj["message"] as? JsonPrimitive)?.content ?: "插件没有返回可保存的账号")
+        }
+        return Step.Done(store(providerId, account))
     }
 
     private suspend fun store(providerId: String, account: JsonObject): Long {
