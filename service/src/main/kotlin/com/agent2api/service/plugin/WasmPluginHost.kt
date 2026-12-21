@@ -55,6 +55,7 @@ class WasmPluginSession(
     private val stream: PluginStreamSink?,
     private val context: android.content.Context? = null,
     private val stateStore: PluginStateStore = PluginStateStore(),
+    private val capabilities: Set<String> = emptySet(),
 ) : PluginHost {
 
     private data class OpenResponse(val response: Response)
@@ -65,6 +66,9 @@ class WasmPluginSession(
     private val ids = AtomicLong()
     private val blobs = HashMap<String, Blob>()
     private var blobBytes = 0L
+
+    /** `account.normalize` 预读的库库客户端 Cookie 库；`resource.cookie-file.take` 取过一次即作废。 */
+    var cookieFile: ByteArray? = null
 
     /** 单次调用内的二进制资源（请求体、图片下载的宿主侧缓冲），与上游 `resources.rs` 语义对齐。 */
     private class Blob(val mime: String) {
@@ -204,6 +208,20 @@ class WasmPluginSession(
                 val url = p.string("url") ?: throw PluginCallException(WireError("公共图片下载只接受 url 参数", code = "bad_params"))
                 if (!url.startsWith("https://")) throw PluginCallException(WireError("公共下载只接受 https 地址", code = "bad_params"))
                 fetchPublic(url)
+            }
+            // 库库客户端 Cookie 库的一次性交接（桌面端 cookie_file.rs / kuku.rs 的对等实现）。
+            "resource.cookie-file.take" -> {
+                if (CookieDatabase.CAPABILITY !in capabilities) {
+                    throw PluginCallException(WireError("插件未声明 ${CookieDatabase.CAPABILITY}", code = "unsupported_capability"))
+                }
+                if (!providerId.equals(CookieDatabase.PROVIDER, ignoreCase = true)) {
+                    throw PluginCallException(WireError("Cookie 数据库导入只支持库库（kuku）", code = "forbidden"))
+                }
+                if (p.isNotEmpty()) throw PluginCallException(WireError("Cookie 数据库交接不接受参数", code = "invalid"))
+                val raw = cookieFile
+                    ?: throw PluginCallException(WireError("本次没有用户选定的 Cookie 数据库，或材料已经使用", code = "desktop_credentials_unavailable"))
+                cookieFile = null
+                CookieDatabase.parse(raw, context)
             }
             "stream.head" -> {
                 stream?.onHead(p.int("status") ?: 200, headerMap(p["headers"]))

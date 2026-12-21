@@ -19,6 +19,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -197,6 +200,15 @@ class PluginManager(
         accountId: Long,
         sink: PluginStreamSink? = null,
     ): JsonElement {
+        val json = params as? JsonObject
+        val flow = (json?.get("flow") as? JsonPrimitive)?.content.orEmpty()
+        // 与桌面 host 一致：交互描述由宿主登记的快照返回，不再交给插件；提交前先校验字段与验证码。
+        if (method == "login.interaction" && flow.isNotEmpty()) {
+            return LoginInteractions.snapshot(flow) ?: JsonNull
+        }
+        if (method == "login.submit" && json != null) loginStep { LoginInteractions.check(flow, json) }
+        val capabilities = _providers.value.firstOrNull { it.id.equals(providerId, ignoreCase = true) }
+            ?.capabilities?.toSet().orEmpty()
         val plugin = ensureLoaded(providerId)
         val lock = locks.getOrPut(providerId.lowercase()) { Mutex() }
         return lock.withLock {
@@ -209,14 +221,50 @@ class PluginManager(
                 stream = sink,
                 context = appContext,
                 stateStore = state,
+                capabilities = capabilities,
             )
+            // 库库导入：`account.normalize` + `source.kind=file_base64` 时先预读 Cookie 库，
+            // 插件看不到库文件本身，只通过 `resource.cookie-file.take` 拿到 Cookie 列表。
+            var effectiveParams = params
+            if (
+                method == "account.normalize" &&
+                providerId.equals(CookieDatabase.PROVIDER, ignoreCase = true) &&
+                CookieDatabase.CAPABILITY in capabilities &&
+                (json?.get("source") as? JsonObject)?.let { (it["kind"] as? JsonPrimitive)?.content } == "file_base64"
+            ) {
+                session.cookieFile = CookieDatabase.prepare(json)
+                effectiveParams = stripSourceContent(json)
+            }
             router.bind(session)
             try {
-                withContext(Dispatchers.IO) { plugin.invoke(method, params) }
+                val result = withContext(Dispatchers.IO) { plugin.invoke(method, effectiveParams) }
+                if (method in LOGIN_FLOW_METHODS) {
+                    val current = if (method == "login.start") {
+                        ((result as? JsonObject)?.get("flow") as? JsonPrimitive)?.content.orEmpty().ifEmpty { flow }
+                    } else {
+                        flow
+                    }
+                    loginStep { LoginInteractions.remember(current, result, capabilities) }
+                    if (method == "login.submit" && json != null) LoginInteractions.accepted(flow, json)
+                }
+                result
             } finally {
                 router.bind(null)
             }
         }
+    }
+
+    private inline fun <T> loginStep(block: () -> T): T = try {
+        block()
+    } catch (error: LoginInteractionException) {
+        throw PluginCallException(WireError(error.message ?: "登录步骤无效", code = "invalid"))
+    }
+
+    /** 把 `source.content` 摘掉再交给插件：原始库文件只留在宿主的 `session.cookieFile` 里。 */
+    private fun stripSourceContent(json: JsonObject): JsonObject {
+        val source = json["source"] as? JsonObject ?: return json
+        val stripped = JsonObject(source.filterKeys { it != "content" })
+        return JsonObject(json.mapValues { (key, value) -> if (key == "source") stripped else value })
     }
 
     private suspend fun ensureLoaded(providerId: String): WasmPlugin {
@@ -245,6 +293,7 @@ class PluginManager(
             stream = null,
             context = appContext,
             stateStore = state,
+            capabilities = provider.capabilities?.toSet().orEmpty(),
         )
         router.bind(session)
         try {
@@ -265,5 +314,6 @@ class PluginManager(
 
     private companion object {
         const val TAG = "PluginManager"
+        val LOGIN_FLOW_METHODS = setOf("login.start", "login.poll", "login.callback", "login.submit")
     }
 }
