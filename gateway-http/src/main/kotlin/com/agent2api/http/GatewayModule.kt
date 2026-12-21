@@ -69,6 +69,8 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/openai/v1/chat/completions") { chats.chat(call, ClientProtocol.CHAT) }
         post("/v1/messages") { chats.chat(call, ClientProtocol.ANTHROPIC) }
         post("/v1/responses") { chats.chat(call, ClientProtocol.RESPONSES) }
+        // Responses WebSocket 传输：GET 带 Upgrade 走 WS，普通 GET 回 426。
+        responsesWebSocket(deps, chats)
 
         post("/v1/messages/count_tokens") { chats.countTokens(call, ClientProtocol.ANTHROPIC) }
         post("/v1/messages/count-tokens") { chats.countTokens(call, ClientProtocol.ANTHROPIC) }
