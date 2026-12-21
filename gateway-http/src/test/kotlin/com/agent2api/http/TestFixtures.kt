@@ -28,6 +28,8 @@ import com.agent2api.provider.ProviderMetadata
 import com.agent2api.provider.ProviderResponse
 import com.agent2api.provider.ProviderUsage
 import com.agent2api.provider.RerankRequest
+import com.agent2api.provider.SpeechAudio
+import com.agent2api.provider.SpeechRequest
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import com.agent2api.provider.ValidationResult
@@ -231,6 +233,29 @@ class FakeProvider(
     var lastImageEditPayload: JsonObject? = null
 
     override fun supportsImageEditing(config: ProviderConfig): Boolean = imageEditingSupported
+
+    /** 是否声明支持语音合成；关掉后网关应回 501。 */
+    var speechSupported: Boolean = true
+
+    /** 语音合成返回的音频字节与 MIME。 */
+    var speechAudio: ByteArray = byteArrayOf(0x49, 0x44, 0x33, 0x04, 0x00)
+    var speechContentType: String? = "audio/mpeg"
+
+    /** 每次语音合成命中的账号（按顺序）。 */
+    val speechAccounts = mutableListOf<Long>()
+
+    /** 最近一次语音合成收到的原始请求体（用于断言网关补的默认值、模型替换）。 */
+    var lastSpeechPayload: JsonObject? = null
+
+    override fun supportsSpeech(config: ProviderConfig): Boolean = speechSupported
+
+    override suspend fun speech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        speechAccounts += ctx.accountId
+        lastSpeechPayload = req.payload
+        calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
+        throwIfScheduled(ctx)
+        return SpeechAudio(speechAudio, speechContentType)
+    }
 
     override suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject {
         imageEditAccounts += ctx.accountId

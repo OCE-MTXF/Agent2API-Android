@@ -11,6 +11,7 @@ import com.agent2api.provider.ProviderConfig
 import com.agent2api.provider.ProviderContext
 import com.agent2api.provider.ProviderCredentials
 import com.agent2api.provider.RerankRequest
+import com.agent2api.provider.SpeechRequest
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import com.agent2api.provider.UpstreamHttp
@@ -473,6 +474,60 @@ class OpenAiCompatProviderTest {
         assertTrue(provider.supportsImageEditing(ProviderConfig(providerId = "p")))
         assertTrue(
             !provider.supportsImageEditing(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
+    }
+
+    @Test
+    fun speechPostsJsonAndReturnsBytesWithContentType() = runTest {
+        val bytes = byteArrayOf(0x49, 0x44, 0x33, 0x07)
+        val http = FakeHttp {
+            UpstreamHttpResponse(200, mapOf("content-type" to "audio/mpeg; charset=binary"), flowOf(bytes))
+        }
+        val provider = OpenAiCompatProvider(http)
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("input", "你好")
+            put("voice", "alloy")
+            put("response_format", "mp3")
+        }
+
+        val audio = provider.speech(SpeechRequest(payload, "real-model"), context())
+
+        org.junit.Assert.assertArrayEquals(bytes, audio.bytes)
+        assertEquals("audio/mpeg; charset=binary", audio.contentType)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/audio/speech", sent.url)
+        assertTrue(sent.body!!.contains("\"model\":\"real-model\""))
+        assertTrue(sent.body!!.contains("\"voice\":\"alloy\""))
+        assertEquals("Bearer sk-upstream", sent.headers["Authorization"])
+    }
+
+    @Test
+    fun speechThrowsUpstreamExceptionOnError() = runTest {
+        val http = FakeHttp { response(status = 400, body = """{"error":{"message":"bad voice"}}""") }
+        val provider = OpenAiCompatProvider(http)
+
+        try {
+            provider.speech(
+                SpeechRequest(buildJsonObject { put("model", "m"); put("input", "x"); put("voice", "v") }, "real-model"),
+                context(),
+            )
+            fail("应当抛 UpstreamException")
+        } catch (error: UpstreamException) {
+            assertEquals(400, error.status)
+            assertTrue(error.body.contains("bad voice"))
+        }
+    }
+
+    @Test
+    fun speechSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsSpeech(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsSpeech(
                 ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
             ),
         )

@@ -194,6 +194,18 @@ data class ImageEditRequest(
     val model: String,
 )
 
+/** 语音合成请求（`POST /v1/audio/speech`），[model] 为上游真名。 */
+data class SpeechRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
+/** 语音合成的上游结果：原始音频字节 + 上游给的 MIME（为空时由入口按 `response_format` 推断）。 */
+class SpeechAudio(
+    val bytes: ByteArray,
+    val contentType: String? = null,
+)
+
 enum class UpstreamResponseKind { CHAT, RESPONSES, ANTHROPIC, AI_SDK_NDJSON, ANTIGRAVITY_GEMINI, IMAGES }
 
 data class RequestPolicy(
@@ -360,6 +372,13 @@ interface ProviderAdapter {
     /** 转发一次图片编辑（multipart）请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
     suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject =
         throw UnsupportedOperationException("provider ${metadata.id.value} 不支持图片编辑接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/audio/speech` 转发；不支持时网关层回 501。 */
+    fun supportsSpeech(config: ProviderConfig): Boolean = false
+
+    /** 转发一次语音合成请求，返回上游原始音频字节；非 2xx 抛 [UpstreamException]。 */
+    suspend fun speech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持语音合成接口")
 
     fun classifyError(status: Int, body: String, headers: Map<String, String> = emptyMap()): UpstreamErrorClass
 

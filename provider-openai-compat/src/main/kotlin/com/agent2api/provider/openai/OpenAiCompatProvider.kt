@@ -4,6 +4,7 @@ import com.agent2api.core.GatewayJson
 import com.agent2api.core.SseFrame
 import com.agent2api.core.arr
 import com.agent2api.core.collectText
+import com.agent2api.core.collectBytes
 import com.agent2api.core.int
 import com.agent2api.core.long
 import com.agent2api.core.obj
@@ -29,6 +30,8 @@ import com.agent2api.provider.ProviderResponse
 import com.agent2api.provider.ProviderUsage
 import com.agent2api.provider.RequestPolicy
 import com.agent2api.provider.RerankRequest
+import com.agent2api.provider.SpeechAudio
+import com.agent2api.provider.SpeechRequest
 import com.agent2api.provider.ToolCall
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
@@ -322,6 +325,34 @@ class OpenAiCompatProvider(
 
     /** 图片编辑走 OpenAI 兼容的 multipart `/images/edits`；Anthropic/Responses 协议不支持。 */
     override fun supportsImageEditing(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    /** 语音合成走 OpenAI 兼容的 `/audio/speech`（返回二进制音频）；Anthropic/Responses 协议不支持。 */
+    override fun supportsSpeech(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun speech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        val body = buildJsonObject {
+            req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
+            put("model", ctx.upstreamModel)
+        }
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "audio/*"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/audio/speech",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        if (response.status !in 200..299) {
+            val text = response.body.collectText()
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val bytes = response.body.collectBytes()
+        if (bytes.isEmpty()) throw UpstreamException(502, "上游返回了空的音频响应")
+        return SpeechAudio(bytes, response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value)
+    }
 
     override suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject {
         val boundary = "----agent2api" + java.util.UUID.randomUUID().toString().replace("-", "")
