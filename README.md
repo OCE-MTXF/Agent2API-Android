@@ -42,6 +42,7 @@ gradle :app:assembleDebug
 | 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
 | 健康检查 | `GET /healthz` | 免鉴权 |
 | Ollama 探针 | `GET /api/version`、`GET /api/tags`、`GET /api/ps`、`POST /api/show` | 免鉴权只读，带 Key 时按模型名单过滤 |
+| Ollama 对话 | `POST /api/chat` | 请求转 OpenAI 口径复用主链路；`stream` 缺省为 true，流式回 NDJSON |
 
 鉴权支持 `Authorization: Bearer <key>`、`x-api-key` 与 `?key=`，与桌面版一致。
 `POST /openai/v1/chat/completions` 与 `/v1/chat/completions` 等价（部分客户端固定用前者）。
