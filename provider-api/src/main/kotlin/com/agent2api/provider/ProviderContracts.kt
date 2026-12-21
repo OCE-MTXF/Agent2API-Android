@@ -182,6 +182,12 @@ data class RerankRequest(
     val model: String,
 )
 
+/** 图片生成请求（`POST /v1/images/generations`），[model] 为上游真名。 */
+data class ImageGenerationRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
 enum class UpstreamResponseKind { CHAT, RESPONSES, ANTHROPIC, AI_SDK_NDJSON, ANTIGRAVITY_GEMINI, IMAGES }
 
 data class RequestPolicy(
@@ -332,6 +338,13 @@ interface ProviderAdapter {
     /** 转发一次重排请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
     suspend fun rerank(req: RerankRequest, ctx: ProviderContext): JsonObject =
         throw UnsupportedOperationException("provider ${metadata.id.value} 不支持重排接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/images/generations` 转发；不支持时网关层回 501。 */
+    fun supportsImageGeneration(config: ProviderConfig): Boolean = false
+
+    /** 转发一次图片生成请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
+    suspend fun generateImages(req: ImageGenerationRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持图片生成接口")
 
     fun classifyError(status: Int, body: String, headers: Map<String, String> = emptyMap()): UpstreamErrorClass
 

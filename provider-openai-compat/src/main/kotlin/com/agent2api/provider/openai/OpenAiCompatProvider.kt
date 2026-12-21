@@ -12,6 +12,7 @@ import com.agent2api.core.toSseFrames
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ChatRequestPlan
 import com.agent2api.provider.EmbeddingsRequest
+import com.agent2api.provider.ImageGenerationRequest
 import com.agent2api.provider.ModelDescriptor
 import com.agent2api.provider.OutboundRequest
 import com.agent2api.provider.ProviderAdapter
@@ -279,6 +280,33 @@ class OpenAiCompatProvider(
             OutboundRequest(
                 method = "POST",
                 url = apiRoot(ctx.config) + "/rerank",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /** 图片生成走 OpenAI 兼容的 `/images/generations`；Anthropic/Responses 协议不支持。 */
+    override fun supportsImageGeneration(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun generateImages(req: ImageGenerationRequest, ctx: ProviderContext): JsonObject {
+        val body = buildJsonObject {
+            req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
+            put("model", ctx.upstreamModel)
+        }
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/images/generations",
                 headers = headers,
                 body = body.toString(),
             ),
