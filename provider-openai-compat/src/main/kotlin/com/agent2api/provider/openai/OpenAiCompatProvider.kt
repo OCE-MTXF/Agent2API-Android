@@ -1,6 +1,7 @@
 package com.agent2api.provider.openai
 
 import com.agent2api.core.GatewayJson
+import com.agent2api.core.DecisionProtocolCodec
 import com.agent2api.core.SseFrame
 import com.agent2api.core.arr
 import com.agent2api.core.collectText
@@ -12,6 +13,8 @@ import com.agent2api.core.str
 import com.agent2api.core.toSseFrames
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ChatRequestPlan
+import com.agent2api.provider.DecisionProtocol
+import com.agent2api.provider.DecisionRequest
 import com.agent2api.provider.EmbeddingsRequest
 import com.agent2api.provider.ImageEditRequest
 import com.agent2api.provider.ImageGenerationRequest
@@ -296,6 +299,56 @@ class OpenAiCompatProvider(
         }
         return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
             ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /**
+     * 决策模型（Decisions / System One）走自定义上游的 `/decisions` 或 `/systemone` 端点，
+     * 与重排一样只支持 OpenAI 兼容族（Anthropic / Responses 协议不支持）。
+     */
+    override fun supportsDecisions(config: ProviderConfig): Boolean =
+        DecisionProtocol.fromCustomProtocol(protocolOf(config)) != null
+
+    override suspend fun decisions(req: DecisionRequest, ctx: ProviderContext): JsonObject {
+        val upstreamProtocol = DecisionProtocol.fromCustomProtocol(protocolOf(ctx.config))
+            ?: throw UpstreamException(501, "上游协议 ${protocolOf(ctx.config)} 不支持决策接口")
+        val requestedModel = (req.payload["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        val translated = DecisionProtocolCodec.translateRequest(
+            body = req.payload,
+            client = req.clientProtocol,
+            upstream = upstreamProtocol,
+            wireModel = ctx.upstreamModel,
+        )
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        if (upstreamProtocol == DecisionProtocol.SYSTEM_ONE) {
+            val base = DecisionUpstream.decisionBase(ctx.config).lowercase()
+            if (DecisionUpstream.isVolcengineArk(base, ctx.config)) {
+                headers["ark-beta-systemone-api"] = "true"
+            }
+        }
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = DecisionUpstream.endpointUrl(ctx.config, upstreamProtocol),
+                headers = headers,
+                body = translated.payload.toString(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val body = runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+        if (body["error"] != null && body["error"] !is JsonNull) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching {
+            DecisionProtocolCodec.translateResponse(body, translated.context, requestedModel)
+        }.getOrElse { error ->
+            throw UpstreamException(502, error.message ?: "上游决策响应解析失败")
+        }
     }
 
     /** 图片生成走 OpenAI 兼容的 `/images/generations`；Anthropic/Responses 协议不支持。 */

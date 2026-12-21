@@ -182,6 +182,18 @@ data class RerankRequest(
     val model: String,
 )
 
+/**
+ * 决策请求（`POST /v1/decisions` 与 `POST /v1/systemone`）。
+ *
+ * [clientProtocol] 是客户端使用的协议（`decisions` / `systemone`），上游协议由 Provider 配置决定；
+ * 适配器负责在必要时做双向协议翻译，返回客户端协议的响应体。
+ */
+data class DecisionRequest(
+    val payload: JsonObject,
+    val model: String,
+    val clientProtocol: DecisionProtocol,
+)
+
 /** 图片生成请求（`POST /v1/images/generations`），[model] 为上游真名。 */
 data class ImageGenerationRequest(
     val payload: JsonObject,
@@ -396,6 +408,16 @@ interface ProviderAdapter {
     /** 转发一次图片编辑（multipart）请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
     suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject =
         throw UnsupportedOperationException("provider ${metadata.id.value} 不支持图片编辑接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/decisions` / `POST /v1/systemone`；不支持时网关层回 501。 */
+    fun supportsDecisions(config: ProviderConfig): Boolean = false
+
+    /**
+     * 转发一次决策请求，返回**客户端协议**的响应体（必要时由适配器做双向协议翻译）；
+     * 非 2xx 抛 [UpstreamException]。
+     */
+    suspend fun decisions(req: DecisionRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持决策接口")
 
     /** 该 Provider（按当前配置）是否支持 `POST /v1/audio/speech` 转发；不支持时网关层回 501。 */
     fun supportsSpeech(config: ProviderConfig): Boolean = false

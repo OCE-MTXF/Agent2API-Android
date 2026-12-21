@@ -392,6 +392,18 @@ private fun ProviderDialog(
                         label = { Text("Responses 兼容") },
                     )
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = protocol == "decisions",
+                        onClick = { protocol = "decisions" },
+                        label = { Text("Decisions 兼容") },
+                    )
+                    FilterChip(
+                        selected = protocol == "systemone",
+                        onClick = { protocol = "systemone" },
+                        label = { Text("System One 兼容") },
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("启用")
                     Column(Modifier.weight(1f)) {}
