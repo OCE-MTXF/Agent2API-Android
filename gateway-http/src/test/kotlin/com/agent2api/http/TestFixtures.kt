@@ -25,6 +25,7 @@ import com.agent2api.provider.ProviderId
 import com.agent2api.provider.ProviderMetadata
 import com.agent2api.provider.ProviderResponse
 import com.agent2api.provider.ProviderUsage
+import com.agent2api.provider.RerankRequest
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import com.agent2api.provider.ValidationResult
@@ -133,6 +134,28 @@ class FakeProvider(
     /** 每次嵌入调用命中的账号（按顺序）。 */
     val embeddingAccounts = mutableListOf<Long>()
 
+    /** 是否声明支持重排；关掉后网关应回 501。 */
+    var rerankSupported: Boolean = true
+
+    /** 重排接口返回的上游原始响应体。 */
+    var rerankResponse: JsonObject = buildJsonObject {
+        putJsonArray("results") {
+            add(
+                buildJsonObject {
+                    put("index", 0)
+                    put("relevance_score", 0.9)
+                },
+            )
+        }
+        putJsonObject("usage") {
+            put("prompt_tokens", 5)
+            put("total_tokens", 5)
+        }
+    }
+
+    /** 每次重排调用命中的账号（按顺序）。 */
+    val rerankAccounts = mutableListOf<Long>()
+
     override suspend fun listModels(ctx: ProviderContext): List<ModelDescriptor> = emptyList()
 
     override fun supportsEmbeddings(config: ProviderConfig): Boolean = embeddingsSupported
@@ -142,6 +165,15 @@ class FakeProvider(
         calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
         throwIfScheduled(ctx)
         return embeddingsResponse
+    }
+
+    override fun supportsRerank(config: ProviderConfig): Boolean = rerankSupported
+
+    override suspend fun rerank(req: RerankRequest, ctx: ProviderContext): JsonObject {
+        rerankAccounts += ctx.accountId
+        calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
+        throwIfScheduled(ctx)
+        return rerankResponse
     }
 
     override suspend fun validateCredentials(credentials: ProviderCredentials, config: ProviderConfig): ValidationResult =

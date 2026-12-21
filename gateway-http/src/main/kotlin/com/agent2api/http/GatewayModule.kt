@@ -31,6 +31,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
     val ollama = OllamaEndpoints(deps, config)
     val chats = ChatEndpoints(deps, config)
     val embeddings = EmbeddingEndpoints(deps, config)
+    val rerank = RerankEndpoints(deps, config)
 
     routing {
         get("/health") {
@@ -63,6 +64,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
 
         // OpenAI Embeddings：校验沿用源规则，账号调度复用同一套优先级 + 冷却，响应体原样透传。
         post("/v1/embeddings") { embeddings.create(call) }
+        post("/v1/rerank") { rerank.create(call) }
 
         // ── 源项目已存在、Android 版尚未实现的路由：501 ──
         notImplemented("POST", "/v1/images/generations")
@@ -74,7 +76,6 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         notImplemented("GET", "/v1/audio/realtime/ws")
         notImplemented("POST", "/v1/realtime")
         notImplemented("GET", "/v1/realtime/ws")
-        notImplemented("POST", "/v1/rerank")
         notImplemented("GET", "/v1/gateway/cooldowns")
         notImplemented("GET", "/v1/gateway/requests")
         notImplemented("GET", "/v1/gateway/health-history")

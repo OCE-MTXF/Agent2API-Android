@@ -8,6 +8,7 @@ import com.agent2api.provider.ProviderChunk
 import com.agent2api.provider.ProviderConfig
 import com.agent2api.provider.ProviderContext
 import com.agent2api.provider.ProviderCredentials
+import com.agent2api.provider.RerankRequest
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import com.agent2api.provider.UpstreamHttp
@@ -16,10 +17,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -357,6 +361,41 @@ class OpenAiCompatProviderTest {
         assertTrue(provider.supportsEmbeddings(ProviderConfig(providerId = "p")))
         assertTrue(
             !provider.supportsEmbeddings(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
+    }
+
+    // ── Rerank ──
+
+    @Test
+    fun rerankPostsToRerankEndpointAndRewritesModel() = runTest {
+        val http = FakeHttp {
+            response(body = """{"results":[{"index":0,"relevance_score":0.9}],"usage":{"prompt_tokens":2,"total_tokens":2}}""")
+        }
+        val provider = OpenAiCompatProvider(http)
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("query", "hi")
+            putJsonArray("documents") { add(JsonPrimitive("doc")) }
+        }
+
+        val result = provider.rerank(RerankRequest(payload, "real-model"), context())
+
+        assertEquals(1, (result["results"] as kotlinx.serialization.json.JsonArray).size)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/rerank", sent.url)
+        assertTrue(sent.body!!.contains("\"model\":\"real-model\""))
+        assertTrue(sent.body!!.contains("\"query\":\"hi\""))
+    }
+
+    @Test
+    fun rerankSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsRerank(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsRerank(
                 ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
             ),
         )

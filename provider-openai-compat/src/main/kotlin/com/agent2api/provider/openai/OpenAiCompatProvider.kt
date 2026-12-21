@@ -26,6 +26,7 @@ import com.agent2api.provider.ProviderId
 import com.agent2api.provider.ProviderResponse
 import com.agent2api.provider.ProviderUsage
 import com.agent2api.provider.RequestPolicy
+import com.agent2api.provider.RerankRequest
 import com.agent2api.provider.ToolCall
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
@@ -251,6 +252,33 @@ class OpenAiCompatProvider(
             OutboundRequest(
                 method = "POST",
                 url = apiRoot(ctx.config) + "/embeddings",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /** 重排端点同样是 OpenAI 兼容族（`/rerank`，Jina/Cohere 风格），Anthropic/Responses 协议不支持。 */
+    override fun supportsRerank(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun rerank(req: RerankRequest, ctx: ProviderContext): JsonObject {
+        val body = buildJsonObject {
+            req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
+            put("model", ctx.upstreamModel)
+        }
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/rerank",
                 headers = headers,
                 body = body.toString(),
             ),
