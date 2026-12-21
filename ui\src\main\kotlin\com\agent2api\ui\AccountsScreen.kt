@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -90,7 +93,9 @@ fun AccountsScreen() {
 
     val pluginProviders by GatewayRuntime.plugins().providers.collectAsState()
     val smsProviders = remember(pluginProviders) {
-        pluginProviders.filter { "login.sms.v1" in it.capabilities }.map { it.id }.toSet()
+        pluginProviders
+            .filter { "login.sms.v1" in it.capabilities }
+            .associate { it.id to it.capabilities.toSet() }
     }
     val providerIds = remember(configs, pluginProviders) {
         (pluginProviders.map { it.id } + configs.map { it.providerId } + BUILTIN_PROVIDER_ID).distinct()
@@ -218,7 +223,7 @@ fun AccountsScreen() {
             pluginProviders = emptySet(),
             pluginLoginOrigins = emptyMap(),
             pluginLogin = null,
-            pluginSmsProviders = emptySet(),
+            pluginSmsProviders = emptyMap(),
             onSmsAccount = { _, _ -> },
             onSaved = { editing = null },
             onDismiss = { editing = null },
@@ -497,7 +502,7 @@ private fun AccountDialog(
     pluginProviders: Set<String>,
     pluginLoginOrigins: Map<String, List<String>>,
     pluginLogin: PluginLoginCoordinator?,
-    pluginSmsProviders: Set<String>,
+    pluginSmsProviders: Map<String, Set<String>>,
     onSmsAccount: suspend (provider: String, account: JsonObject) -> Unit,
     onSaved: () -> Unit,
     onDismiss: () -> Unit,
@@ -522,9 +527,20 @@ private fun AccountDialog(
     var smsBusy by remember { mutableStateOf(false) }
     var smsStatus by remember { mutableStateOf<String?>(null) }
     var smsError by remember { mutableStateOf<String?>(null) }
+    var smsChallenge by remember { mutableStateOf<JsonObject?>(null) }
+    var smsCaptcha by remember { mutableStateOf<JsonObject?>(null) }
+    var smsCaptchaReload by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val smsLogin = remember { PluginSmsLogin(PluginManagerInvoker(GatewayRuntime.plugins())) }
+
+    /** 插件在短信链路里回的人机验证 challenge：交给 WebView 渲染，结果通过 `smsCaptcha` 回传。 */
+    fun applySmsChallenge(challenge: JsonElement) {
+        smsChallenge = challenge as? JsonObject
+        smsCaptcha = null
+        smsCaptchaReload++
+        smsError = null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -680,9 +696,28 @@ private fun AccountDialog(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            val smsSpec = remember(smsChallenge) { parseLoginCaptcha(smsChallenge) }
+                            if (smsChallenge != null && smsSpec != null) {
+                                androidx.compose.runtime.key(smsCaptchaReload) {
+                                    LoginCaptchaView(
+                                        spec = smsSpec,
+                                        modifier = Modifier.fillMaxWidth().height(300.dp),
+                                        onVerified = { smsCaptcha = it },
+                                        onClose = { smsCaptchaReload++ },
+                                        onError = { smsCaptchaReload++ },
+                                    )
+                                }
+                            } else if (smsChallenge != null) {
+                                Text(
+                                    "插件下发的人机验证格式无法识别",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedButton(
-                                    enabled = !smsBusy && smsPhone.isNotBlank(),
+                                    enabled = !smsBusy && smsPhone.isNotBlank() &&
+                                        (smsChallenge == null || smsCaptcha != null),
                                     onClick = {
                                         smsBusy = true
                                         smsError = null
@@ -691,10 +726,14 @@ private fun AccountDialog(
                                             try {
                                                 when (
                                                     val result = smsLogin.send(
-                                                        target = PluginSmsLogin.Target(provider),
+                                                        target = PluginSmsLogin.Target(
+                                                            provider,
+                                                            capabilities = pluginSmsProviders[provider].orEmpty(),
+                                                        ),
                                                         phone = smsPhone.trim(),
                                                         countryCode = smsCountry.trim(),
                                                         ticket = smsTicket,
+                                                        captcha = smsCaptcha,
                                                     )
                                                 ) {
                                                     is PluginSmsLogin.Result.Sent -> {
@@ -707,8 +746,8 @@ private fun AccountDialog(
                                                         onSmsAccount(provider, result.account)
                                                         onSaved()
                                                     }
-                                                    is PluginSmsLogin.Result.Challenge -> smsError =
-                                                        "插件要求先完成人机验证，暂不支持：${result.challenge.toString().take(120)}"
+                                                    is PluginSmsLogin.Result.Challenge ->
+                                                        applySmsChallenge(result.challenge)
                                                     is PluginSmsLogin.Result.Failed -> smsError = result.message
                                                 }
                                             } catch (error: Throwable) {
@@ -721,7 +760,8 @@ private fun AccountDialog(
                                 ) { Text("发送验证码") }
                                 Column(Modifier.weight(1f)) {}
                                 Button(
-                                    enabled = !smsBusy && smsSent && smsCode.isNotBlank(),
+                                    enabled = !smsBusy && smsSent && smsCode.isNotBlank() &&
+                                        (smsChallenge == null || smsCaptcha != null),
                                     onClick = {
                                         smsBusy = true
                                         smsError = null
@@ -730,11 +770,15 @@ private fun AccountDialog(
                                             try {
                                                 when (
                                                     val result = smsLogin.verify(
-                                                        target = PluginSmsLogin.Target(provider),
+                                                        target = PluginSmsLogin.Target(
+                                                            provider,
+                                                            capabilities = pluginSmsProviders[provider].orEmpty(),
+                                                        ),
                                                         phone = smsPhone.trim(),
                                                         countryCode = smsCountry.trim(),
                                                         code = smsCode.trim(),
                                                         ticket = smsTicket,
+                                                        captcha = smsCaptcha,
                                                     )
                                                 ) {
                                                     is PluginSmsLogin.Result.Done -> {
@@ -742,8 +786,8 @@ private fun AccountDialog(
                                                         onSmsAccount(provider, result.account)
                                                         onSaved()
                                                     }
-                                                    is PluginSmsLogin.Result.Challenge -> smsError =
-                                                        "插件要求先完成人机验证，暂不支持：${result.challenge.toString().take(120)}"
+                                                    is PluginSmsLogin.Result.Challenge ->
+                                                        applySmsChallenge(result.challenge)
                                                     is PluginSmsLogin.Result.Failed -> smsError = result.message
                                                     is PluginSmsLogin.Result.Sent -> smsStatus = "验证码已重新发送"
                                                 }

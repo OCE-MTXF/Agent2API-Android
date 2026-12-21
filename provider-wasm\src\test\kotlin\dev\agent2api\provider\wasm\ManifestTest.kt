@@ -48,15 +48,15 @@ class ManifestTest {
         )
         assertTrue(shim.missingCapabilities().isEmpty())
 
-        // geetest/alicom4/阿里云三类人机验证已由宿主实现（LoginCaptcha + LoginInteractions），
-        // 仍缺的是 codar 的短信验证码侧能力。
+        // geetest/alicom4/阿里云三类人机验证与短信链路的人机验证均已由宿主实现
+        // （LoginCaptcha + LoginInteractions + PluginSmsLogin），仍缺的是设备码登录。
         val unsupported = WasmSpec(
             1,
-            listOf("desktop.credentials.v1", "login.sms.alicom4.v1"),
+            listOf("desktop.credentials.v1", "login.device.v1"),
             emptyList(),
             emptyList(),
         )
-        assertEquals(listOf("login.sms.alicom4.v1"), unsupported.missingCapabilities())
+        assertEquals(listOf("login.device.v1"), unsupported.missingCapabilities())
 
         // 托管登录与本机回环回调由宿主真正实现（见 PluginLoginHost / KiroLogin），不再是占位能力。
         val managed = WasmSpec(1, listOf("login.managed.v1", "login.loopback.v1"), emptyList(), emptyList())
