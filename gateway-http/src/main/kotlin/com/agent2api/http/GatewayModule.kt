@@ -30,6 +30,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
     val models = ModelEndpoints(deps)
     val ollama = OllamaEndpoints(deps, config)
     val chats = ChatEndpoints(deps, config)
+    val embeddings = EmbeddingEndpoints(deps, config)
 
     routing {
         get("/health") {
@@ -60,8 +61,10 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/v1/chat/completions/count_tokens") { chats.countTokens(call, ClientProtocol.CHAT) }
         post("/v1/responses/count_tokens") { chats.countTokens(call, ClientProtocol.RESPONSES) }
 
+        // OpenAI Embeddings：校验沿用源规则，账号调度复用同一套优先级 + 冷却，响应体原样透传。
+        post("/v1/embeddings") { embeddings.create(call) }
+
         // ── 源项目已存在、Android 版尚未实现的路由：501 ──
-        notImplemented("POST", "/v1/embeddings")
         notImplemented("POST", "/v1/images/generations")
         notImplemented("POST", "/v1/images/edits")
         notImplemented("POST", "/v1/audio/speech")

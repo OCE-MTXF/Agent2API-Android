@@ -39,6 +39,7 @@ gradle :app:assembleDebug
 | OpenAI Responses | `POST /v1/responses` | 含流式事件与 `previous_response_id` 会话续写 |
 | Anthropic Messages | `POST /anthropic/v1/messages` | 含 `anthropic-version` 校验 |
 | 计数 | `POST /v1/messages/count_tokens` | 估算 token 数 |
+| OpenAI Embeddings | `POST /v1/embeddings` | 校验规则与桌面版一致，响应体原样透传；Anthropic 协议上游回 501 |
 | 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
 | 健康检查 | `GET /healthz` | 免鉴权 |
 | Ollama 探针 | `GET /api/version`、`GET /api/tags`、`GET /api/ps`、`POST /api/show` | 免鉴权只读，带 Key 时按模型名单过滤 |
