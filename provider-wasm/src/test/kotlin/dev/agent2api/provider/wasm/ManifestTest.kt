@@ -48,17 +48,41 @@ class ManifestTest {
         )
         assertTrue(shim.missingCapabilities().isEmpty())
 
+        // geetest/alicom4/阿里云三类人机验证与短信链路的人机验证均已由宿主实现
+        // （LoginCaptcha + LoginInteractions + PluginSmsLogin），仍缺的是设备码登录。
         val unsupported = WasmSpec(
             1,
-            listOf("desktop.credentials.v1", "login.captcha.geetest.v1"),
+            listOf("desktop.credentials.v1", "login.device.v1"),
             emptyList(),
             emptyList(),
         )
-        assertEquals(listOf("login.captcha.geetest.v1"), unsupported.missingCapabilities())
+        assertEquals(listOf("login.device.v1"), unsupported.missingCapabilities())
 
         // 托管登录与本机回环回调由宿主真正实现（见 PluginLoginHost / KiroLogin），不再是占位能力。
         val managed = WasmSpec(1, listOf("login.managed.v1", "login.loopback.v1"), emptyList(), emptyList())
         assertTrue(managed.missingCapabilities().isEmpty())
+    }
+
+    @Test
+    fun capabilityReportSeparatesPlaceholdersFromMissing() {
+        val spec = WasmSpec(
+            1,
+            listOf("native.helpers.v1", "login.loopback.v1", "login.device.v1"),
+            emptyList(),
+            emptyList(),
+        )
+        val report = spec.capabilityReport()
+        assertEquals(
+            listOf(
+                CapabilityState.Placeholder,
+                CapabilityState.Supported,
+                CapabilityState.Missing,
+            ),
+            report.map { it.state },
+        )
+        assertEquals("桌面端外部程序/本地工具能力，安卓没有对应子系统", report[0].note)
+        assertNull(report[1].note)
+        assertEquals("安卓宿主未实现", report[2].note)
     }
 
     @Test

@@ -75,7 +75,7 @@ gradle :gateway-core:test :provider-api:test :provider-openai-compat:test :gatew
 
 ## 已知限制
 
-- 插件中依赖桌面子系统（统一下载器、原生 helper）的能力暂不可用，界面会明确提示缺少哪些能力。
+- 插件中依赖桌面子系统（统一下载器、原生 helper）的能力暂不可用，界面会明确提示缺少哪些能力；插件页的「能力」按钮会逐项列出已实现 / 兼容占位 / 缺失的能力。
 - 托管登录（`login.managed.v1`）与本机回环回调（`login.loopback.v1`）已实现，手机浏览器授权后由宿主把回调交给插件；
   Kiro 的两阶段 PKCE 登录（`login.kiro.exchange`）已移植，授权链接的 state/PKCE 与兑换正文字段都会校验，
   门户回调选择登录方式后由 `login.loopback.kiro.advance` 换一个新端口、新 state 的 AWS 阶段租约继续授权。

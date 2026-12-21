@@ -30,8 +30,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.agent2api.service.GatewayRuntime
+import com.agent2api.service.plugin.PluginManager
 import com.agent2api.service.plugin.PluginReleaseCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -212,6 +214,11 @@ fun PluginsScreen() {
             ) {
                 group.forEach { provider ->
                     var status by remember(provider.id) { mutableStateOf<String?>(null) }
+                    var reportOpen by remember(provider.id) { mutableStateOf(false) }
+                    val report = remember(provider.id, provider.capabilities) {
+                        PluginManager.capabilityInfo(provider.capabilities)
+                    }
+                    val blocked = report.filter { it.state != "supported" }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(provider.label, style = MaterialTheme.typography.bodyLarge)
@@ -220,15 +227,17 @@ fun PluginsScreen() {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (provider.missingCapabilities.isNotEmpty()) {
-                                Text(
-                                    "需桌面端能力：" + provider.missingCapabilities.joinToString("、"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
+                            Text(
+                                if (report.isEmpty()) "不需要宿主能力"
+                                else "需要 ${report.size} 项宿主能力 · 已实现 ${report.size - blocked.size} 项" +
+                                    if (blocked.isEmpty()) "" else " · ${blocked.size} 项未支持",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (blocked.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.error,
+                            )
                         }
-                        OutlinedButton(enabled = provider.missingCapabilities.isEmpty(), onClick = {
+                        TextButton(onClick = { reportOpen = true }) { Text("能力") }
+                        OutlinedButton(enabled = blocked.isEmpty(), onClick = {
                             scope.launch {
                                 status = "自检中…"
                                 status = runCatching {
@@ -237,6 +246,47 @@ fun PluginsScreen() {
                                 }.getOrElse { "失败：${it.message ?: it.javaClass.simpleName}" }
                             }
                         }) { Text("自检") }
+                    }
+                    if (reportOpen) {
+                        AlertDialog(
+                            onDismissRequest = { reportOpen = false },
+                            title = { Text("${provider.label} 所需能力") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (report.isEmpty()) {
+                                        Text("该插件没有声明宿主能力。", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    report.forEach { item ->
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    item.name,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                                item.note?.let {
+                                                    Text(
+                                                        it,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                item.label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = when (item.state) {
+                                                    "supported" -> MaterialTheme.colorScheme.primary
+                                                    "placeholder" -> MaterialTheme.colorScheme.tertiary
+                                                    else -> MaterialTheme.colorScheme.error
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = { TextButton(onClick = { reportOpen = false }) { Text("关闭") } },
+                        )
                     }
                 }
             }
