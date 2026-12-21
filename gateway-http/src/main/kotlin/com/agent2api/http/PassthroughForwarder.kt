@@ -32,7 +32,7 @@ internal class PassthroughForwarder(
 
     private val selector = AccountSelector(deps.accounts, deps.cooldowns)
 
-    suspend fun forward(
+    suspend fun <T> forward(
         payload: JsonObject,
         resolved: ResolvedModel,
         requestId: String,
@@ -40,8 +40,8 @@ internal class PassthroughForwarder(
         tracker: AttemptTracker,
         label: String,
         supports: (ProviderAdapter, ProviderConfig) -> Boolean,
-        send: suspend (ProviderAdapter, ProviderContext, JsonObject) -> JsonObject,
-    ): JsonObject {
+        send: suspend (ProviderAdapter, ProviderContext, JsonObject) -> T,
+    ): T {
         var unsupported: GatewayError? = null
         var lastExhausted: GatewayError? = null
 

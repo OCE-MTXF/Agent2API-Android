@@ -34,6 +34,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
     val rerank = RerankEndpoints(deps, config)
     val imageGeneration = ImageGenerationEndpoints(deps, config)
     val imageEdit = ImageEditEndpoints(deps, config)
+    val audio = AudioEndpoints(deps, config)
     val gemini = GeminiEndpoints(deps, chats)
 
     routing {
@@ -79,9 +80,9 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/v1/rerank") { rerank.create(call) }
         post("/v1/images/generations") { imageGeneration.create(call) }
         post("/v1/images/edits") { imageEdit.edit(call) }
+        post("/v1/audio/speech") { audio.speech(call) }
 
         // ── 源项目已存在、Android 版尚未实现的路由：501 ──
-        notImplemented("POST", "/v1/audio/speech")
         notImplemented("POST", "/v1/audio/transcriptions")
         notImplemented("POST", "/v1/audio/translations")
         notImplemented("POST", "/v1/audio/realtime")

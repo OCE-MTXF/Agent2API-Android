@@ -82,10 +82,10 @@ class GatewayHttpSurfaceTest {
     fun unimplementedRouteReturns501() = testApplication {
         application { gatewayModule(testDeps(), ServerConfig()) }
 
-        val response = client.post("/v1/audio/speech") {
+        val response = client.post("/v1/audio/transcriptions") {
             header("x-api-key", "sk-test")
             contentType(ContentType.Application.Json)
-            setBody(json("""{"model":"gpt-test","input":"x","voice":"alloy"}"""))
+            setBody(json("""{"model":"gpt-test"}"""))
         }
 
         assertEquals(HttpStatusCode.NotImplemented, response.status)
