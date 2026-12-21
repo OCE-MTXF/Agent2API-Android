@@ -144,3 +144,45 @@ fun hostContract(): JsonObject = buildJsonObject {
 
 /** 缺少的宿主能力；为空表示该插件可以在安卓宿主上运行。 */
 fun WasmSpec.missingCapabilities(): List<String> = requires.filterNot { it in HOST_CAPABILITIES }.distinct()
+
+/**
+ * 能力状态：已实现 / 兼容占位 / 缺失。
+ *
+ * 占位能力是安卓宿主为了满足插件清单的依赖声明而登记的名字（`native.helpers.v1`、
+ * `desktop.credentials.v1`、`desktop.launch.v1`），插件可以安装、能通过清单解析，
+ * 但宿主不会真的提供对应子系统；一旦插件在运行时调用它，会得到 `unsupported_capability`。
+ */
+enum class CapabilityState(val label: String) {
+    Supported("已实现"),
+    Placeholder("兼容占位"),
+    Missing("缺失"),
+}
+
+/** 占位能力 → 用户能看懂的一句话说明。 */
+val PLACEHOLDER_CAPABILITIES: Map<String, String> = mapOf(
+    "native.helpers.v1" to "桌面端外部程序/本地工具能力，安卓没有对应子系统",
+    "desktop.credentials.v1" to "桌面端凭据库（系统钥匙串、本机浏览器凭据），安卓没有对应子系统",
+    "desktop.launch.v1" to "桌面端拉起本机进程（如 agy、code CLI），安卓没有对应子系统",
+)
+
+data class CapabilityStatus(
+    val name: String,
+    val state: CapabilityState,
+    val note: String? = null,
+)
+
+/** 插件声明需要的能力逐项给出状态，供插件中心展示诊断信息。 */
+fun WasmSpec.capabilityReport(): List<CapabilityStatus> = capabilityReport(requires)
+
+fun capabilityReport(requires: Collection<String>): List<CapabilityStatus> =
+    requires.distinct().map { name ->
+        when {
+            name in PLACEHOLDER_CAPABILITIES -> CapabilityStatus(
+                name,
+                CapabilityState.Placeholder,
+                PLACEHOLDER_CAPABILITIES.getValue(name),
+            )
+            name in HOST_CAPABILITIES -> CapabilityStatus(name, CapabilityState.Supported)
+            else -> CapabilityStatus(name, CapabilityState.Missing, "安卓宿主未实现")
+        }
+    }

@@ -9,6 +9,8 @@ import dev.agent2api.provider.wasm.PluginPackage
 import dev.agent2api.provider.wasm.PluginCallException
 import dev.agent2api.provider.wasm.WasmPlugin
 import dev.agent2api.provider.wasm.hostContract
+import dev.agent2api.provider.wasm.CapabilityState
+import dev.agent2api.provider.wasm.capabilityReport
 import dev.agent2api.provider.wasm.missingCapabilities
 import dev.agent2api.provider.wasm.WireError
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +64,19 @@ class PluginManager(
         val name: String,
         val version: String,
         val providerCount: Int,
+    )
+
+    /**
+     * 单项宿主能力的状态，供插件中心的「能力」诊断对话框展示。
+     *
+     * [state] 取 `supported` / `placeholder` / `missing`：占位能力已经登记在宿主契约里、
+     * 插件能安装，但宿主没有对应子系统，运行时调用会失败。
+     */
+    data class CapabilityInfo(
+        val name: String,
+        val state: String,
+        val label: String,
+        val note: String? = null,
     )
 
     private val root = File(context.applicationContext.filesDir, "plugins")
@@ -312,8 +327,23 @@ class PluginManager(
         providerCount = providers.size,
     )
 
-    private companion object {
+    companion object {
         const val TAG = "PluginManager"
         val LOGIN_FLOW_METHODS = setOf("login.start", "login.poll", "login.callback", "login.submit")
+
+        /** 把插件声明的能力列表转成界面可用的状态列表（顺序与声明一致）。 */
+        fun capabilityInfo(requires: Collection<String>): List<CapabilityInfo> =
+            capabilityReport(requires).map { status ->
+                CapabilityInfo(
+                    name = status.name,
+                    state = when (status.state) {
+                        CapabilityState.Supported -> "supported"
+                        CapabilityState.Placeholder -> "placeholder"
+                        CapabilityState.Missing -> "missing"
+                    },
+                    label = status.state.label,
+                    note = status.note,
+                )
+            }
     }
 }
