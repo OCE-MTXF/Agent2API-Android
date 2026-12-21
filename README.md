@@ -44,6 +44,7 @@ gradle :app:assembleDebug
 | 图片生成 / 编辑 | `POST /v1/images/generations`、`POST /v1/images/edits` | 非流式，校验规则与桌面版一致；需显式传 `model`（Android 暂不做图片模型自动挑选）。编辑支持 multipart（`image`/`image[]` 等字段）与 JSON `images[].image_url`；JSON 只收 `data:image/...;base64` 内联图，外链参考图回 400（桌面版会安全下载回源）。`/v1/images/variations` 仍回 501 |
 | 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
 | Claude Desktop 3P | `GET /claude-desktop/v1/models`、`POST /claude-desktop/v1/messages` | 供 Claude Desktop 的 3P 自定义上游使用：模型列表里的非 Claude 模型会编码成 `claude-fable-a2a-<hex>x` 路由 ID，对话入口再解码还原；请求里的 `[1m]` 后缀会被剥掉，未知的编码 ID 直接 404 |
+| Google Gemini | `GET /v1beta/models`、`GET /v1beta/models/{model}`、`POST /v1beta/models/{model}:generateContent`、`POST /v1beta/models/{model}:countTokens` | Gemini 原生入口：`contents`/`systemInstruction`/`functionCall`/`inlineData` 与 OpenAI 口径互转，错误统一 `{error:{code,message,status}}` 信封；Key 支持 `?key=` 或 `x-goog-api-key`（不区分大小写）；`streamGenerateContent` 仍回 501 |
 | 健康检查 | `GET /healthz` | 免鉴权 |
 | Ollama 探针 | `GET /api/version`、`GET /api/tags`、`GET /api/ps`、`POST /api/show` | 免鉴权只读，带 Key 时按模型名单过滤 |
 | Ollama 对话 | `POST /api/chat` | 请求转 OpenAI 口径复用主链路；`stream` 缺省为 true，流式回 NDJSON |

@@ -3,6 +3,7 @@ package com.agent2api.http
 import com.agent2api.core.ClientProtocol
 import com.agent2api.core.ClaudeDesktopModels
 import com.agent2api.core.GatewayError
+import com.agent2api.core.GeminiProtocol
 import com.agent2api.core.NonStreamResponses
 import com.agent2api.core.ProtocolTranslator
 import com.agent2api.core.RequestStat
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 /**
  * Chat / Responses / Anthropic Messages 三种入口的统一实现。
@@ -116,6 +118,87 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
             })
         } catch (error: GatewayError) {
             call.respondGatewayError(error, protocol)
+        }
+    }
+
+    /**
+     * `POST /v1beta/models/{model}:generateContent`：Gemini 原生入站。
+     *
+     * 请求体翻译见 [GeminiProtocol.chatFromGemini]，非流式结果再编码成 Gemini `GenerateContentResponse`。
+     * `streamGenerateContent` 与 Gemini 上游的 `stream` 语义（`alt=sse` / JSON 数组）暂未实现，入口回 501。
+     */
+    suspend fun geminiGenerate(call: ApplicationCall, rawModel: String) {
+        call.applyCors()
+        val startedAt = deps.clock()
+        val tracker = AttemptTracker()
+        var requestId = ""
+        var model = ""
+        var authRecord: AuthContext? = null
+
+        try {
+            val auth = call.authenticateGemini(deps).also { authRecord = it }
+            requestId = call.resolveRequestId(deps)
+            call.response.header(ServerConfig.REQUEST_ID_HEADER, requestId)
+
+            val inbound = parseJsonBody(call.receiveBodyText(config.maxBodyBytes)) as? JsonObject
+                ?: throw GatewayError.badRequest("请求体必须是 JSON 对象")
+            val body = try {
+                GeminiProtocol.chatFromGemini(inbound, rawModel)
+            } catch (invalid: IllegalArgumentException) {
+                throw GatewayError.badRequest(invalid.message ?: "请求体不合法")
+            }
+            val resolved = deps.catalogProvider.current().resolve(body.str("model"))
+            ProtocolTranslator.checkModelLength(resolved.model)
+            checkModelScope(resolved.model, auth.scopeModels)?.let { throw it }
+            model = resolved.model
+
+            val outcome = pipeline.forward(
+                request = com.agent2api.provider.ChatRequest(payload = body, model = resolved.model, stream = false),
+                resolved = resolved,
+                requestId = requestId,
+                nowMs = startedAt,
+                tracker = tracker,
+            )
+
+            when (outcome) {
+                is ChatOutcome.NonStream -> {
+                    call.respondJson(200, GeminiProtocol.fromResponse(outcome.response, resolved.model, "resp_${requestId.removePrefix("a2a_")}"))
+                    record(requestId, startedAt, ClientProtocol.CHAT, model, false, tracker, true, 200, outcome.response.usage, null, auth)
+                }
+                is ChatOutcome.Stream -> throw GatewayError(500, "Gemini 非流式入口收到流式结果")
+            }
+        } catch (error: GatewayError) {
+            record(requestId, startedAt, ClientProtocol.CHAT, model, false, tracker, false, error.safeStatus, null, error, authRecord)
+            call.respondGeminiError(error)
+        } catch (cancelled: CancellationException) {
+            record(requestId, startedAt, ClientProtocol.CHAT, model, false, tracker, false, 499, null, null, authRecord)
+            throw cancelled
+        } catch (unexpected: Exception) {
+            val error = GatewayError(500, "网关内部错误：${unexpected.message ?: unexpected.javaClass.simpleName}")
+            record(requestId, startedAt, ClientProtocol.CHAT, model, false, tracker, false, 500, null, error, authRecord)
+            call.respondGeminiError(error)
+        }
+    }
+
+    /** `POST /v1beta/models/{model}:countTokens`：翻译成 Chat 口径后估 token，回 `{totalTokens}`。 */
+    suspend fun geminiCountTokens(call: ApplicationCall, rawModel: String) {
+        call.applyCors()
+        try {
+            val auth = call.authenticateGemini(deps)
+            val inbound = parseJsonBody(call.receiveBodyText(config.maxBodyBytes)) as? JsonObject
+                ?: throw GatewayError.badRequest("请求体必须是 JSON 对象")
+            val body = try {
+                GeminiProtocol.chatFromGemini(inbound, rawModel)
+            } catch (invalid: IllegalArgumentException) {
+                throw GatewayError.badRequest(invalid.message ?: "请求体不合法")
+            }
+            val resolved = deps.catalogProvider.current().resolve(body.str("model"))
+            ProtocolTranslator.checkModelLength(resolved.model)
+            checkModelScope(resolved.model, auth.scopeModels)?.let { throw it }
+            val tokens = ProtocolTranslator.estimateInputTokens(body)
+            call.respondJson(200, buildJsonObject { put("totalTokens", JsonPrimitive(tokens)) })
+        } catch (error: GatewayError) {
+            call.respondGeminiError(error)
         }
     }
 

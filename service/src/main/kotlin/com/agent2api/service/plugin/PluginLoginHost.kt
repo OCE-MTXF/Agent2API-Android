@@ -283,12 +283,16 @@ object PluginLoginHost {
                     val requestLine = reader.readLine().orEmpty()
                     drainHeaders(reader)
                     val resolved = resolveCallback(lease, requestLine)
+                    // 先登记到达再回 200：客户端拿到响应就可能立刻读 arrived，
+                    // 顺序反过来会在高负载下出现「回调已到但宿主还没记下」的竞态。
+                    if (resolved != null) {
+                        arrived.set(resolved)
+                        signal.countDown()
+                    }
                     respond(client.getOutputStream(), if (resolved != null) 200 else 400)
                     resolved
                 }
                 if (url != null) {
-                    arrived.set(url)
-                    signal.countDown()
                     break
                 }
             }
