@@ -31,6 +31,7 @@ object BackupService {
         GatewaySettingKeys.CLOUD_REPORT_TOKEN,
         GatewaySettingKeys.CLOUD_REPORT_INTERVAL_MINUTES,
         GatewaySettingKeys.DEFAULT_MODEL,
+        GatewaySettingKeys.UPSTREAM_PROXY_URL,
     )
 
     data class BackupAccount(

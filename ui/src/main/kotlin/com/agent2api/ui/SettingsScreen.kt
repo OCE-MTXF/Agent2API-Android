@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agent2api.core.GatewaySettingKeys
+import com.agent2api.http.UpstreamProxy
 import com.agent2api.http.defaultUpstreamHttp
 import com.agent2api.service.GatewayForegroundService
 import com.agent2api.service.GatewayStatus
@@ -60,6 +61,8 @@ fun SettingsScreen() {
     var cloudInterval by remember { mutableStateOf(UsageReporter.DEFAULT_INTERVAL_MINUTES.toString()) }
     var cloudStatus by remember { mutableStateOf("") }
     var reporting by remember { mutableStateOf(false) }
+    var proxyUrl by remember { mutableStateOf("") }
+    var saveStatus by remember { mutableStateOf("") }
     var backupStatus by remember { mutableStateOf("") }
     var restoring by remember { mutableStateOf(false) }
     var version by remember { mutableIntStateOf(0) }
@@ -113,6 +116,7 @@ fun SettingsScreen() {
             GatewaySettingKeys.CLOUD_REPORT_INTERVAL_MINUTES,
             UsageReporter.DEFAULT_INTERVAL_MINUTES.toString(),
         )
+        proxyUrl = storage.setting(GatewaySettingKeys.UPSTREAM_PROXY_URL, "")
         val lastAt = storage.setting(GatewaySettingKeys.CLOUD_REPORT_LAST_AT, "")
         val lastResult = storage.setting(GatewaySettingKeys.CLOUD_REPORT_LAST_RESULT, "")
         cloudStatus = buildString {
@@ -194,6 +198,30 @@ fun SettingsScreen() {
             )
         }
 
+        SectionCard(title = "上游代理", subtitle = "网关访问上游与云端统计走这个出口；修改后需重启网关生效") {
+            OutlinedTextField(
+                value = proxyUrl,
+                onValueChange = { proxyUrl = it.trim() },
+                label = { Text("代理地址（如 http://host:1080 或 socks5h://host:1080，留空直连）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val proxyError = if (proxyUrl.isBlank()) null else runCatching { UpstreamProxy.parse(proxyUrl) }.exceptionOrNull()
+            Text(
+                "支持 http / socks5 / socks5h；HTTP 代理可带账号密码（http://user:pass@host:port），"
+                    + "SOCKS5 不支持账号密码，且域名交给代理远端解析（避免本机 DNS 污染）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (proxyError != null) {
+                Text(
+                    "地址有误：${proxyError.message}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+
         SectionCard(title = "后台与日志") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -264,7 +292,10 @@ fun SettingsScreen() {
                                     storage.putSetting(CLOUD_REPORT_TOKEN, cloudToken)
                                     storage.putSetting(CLOUD_REPORT_INTERVAL_MINUTES, (cloudInterval.toIntOrNull() ?: UsageReporter.DEFAULT_INTERVAL_MINUTES).toString())
                                 }
-                                UsageReporter(storage, defaultUpstreamHttp()).reportNow()
+                                UsageReporter(
+                                    storage,
+                                    defaultUpstreamHttp(runCatching { UpstreamProxy.parse(proxyUrl) }.getOrNull()),
+                                ).reportNow()
                             }.onSuccess { cloudStatus = it.message }.onFailure {
                                 cloudStatus = "上报失败：${it.message ?: it.javaClass.simpleName}"
                             }
@@ -285,11 +316,17 @@ fun SettingsScreen() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 scope.launch {
+                    val proxyError = if (proxyUrl.isBlank()) null else runCatching { UpstreamProxy.parse(proxyUrl) }.exceptionOrNull()
+                    if (proxyError != null) {
+                        saveStatus = "未保存：上游代理地址无效（${proxyError.message}）"
+                        return@launch
+                    }
                     storage.putSetting(GatewaySettingKeys.PORT, (port.toIntOrNull() ?: 3065).toString())
                     storage.putSetting(GatewaySettingKeys.ALLOW_LAN, allowLan.toString())
                     storage.putSetting(GatewaySettingKeys.AUTO_START, autoStart.toString())
                     storage.putSetting(GatewaySettingKeys.KEEPALIVE_SECONDS, (keepalive.toIntOrNull() ?: 15).toString())
                     storage.putSetting(GatewaySettingKeys.LOG_RETENTION_DAYS, (retention.toIntOrNull() ?: 30).toString())
+                    storage.putSetting(GatewaySettingKeys.UPSTREAM_PROXY_URL, proxyUrl)
                     storage.putSetting(GatewaySettingKeys.CLOUD_REPORT_ENABLED, cloudEnabled.toString())
                     storage.putSetting(GatewaySettingKeys.CLOUD_REPORT_URL, cloudUrl)
                     storage.putSetting(GatewaySettingKeys.CLOUD_REPORT_TOKEN, cloudToken)
@@ -297,10 +334,18 @@ fun SettingsScreen() {
                         GatewaySettingKeys.CLOUD_REPORT_INTERVAL_MINUTES,
                         (cloudInterval.toIntOrNull() ?: UsageReporter.DEFAULT_INTERVAL_MINUTES).toString(),
                     )
+                    saveStatus = if (GatewayStatus.state.value.running) "已保存；重启网关后代理生效" else "已保存"
                     version++
                 }
             }) { Text("保存设置") }
             TextButton(onClick = { version++ }) { Text("重新读取") }
+        }
+        if (saveStatus.isNotBlank()) {
+            Text(
+                saveStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         SectionCard(title = "备份与恢复") {
