@@ -11,6 +11,7 @@ import com.agent2api.core.str
 import com.agent2api.core.toSseFrames
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ChatRequestPlan
+import com.agent2api.provider.EmbeddingsRequest
 import com.agent2api.provider.ModelDescriptor
 import com.agent2api.provider.OutboundRequest
 import com.agent2api.provider.ProviderAdapter
@@ -228,6 +229,38 @@ class OpenAiCompatProvider(
         if (protocolOf(ctx.config) == AnthropicUpstream.PROTOCOL) return AnthropicUpstream.parseResponse(text)
         if (protocolOf(ctx.config) == ResponsesUpstream.PROTOCOL) return ResponsesUpstream.parseResponse(text)
         return parseCompletionJson(text)
+    }
+
+    /**
+     * `POST {apiRoot}/embeddings`：只支持 OpenAI 协议的上游。
+     *
+     * Anthropic / Responses 协议没有嵌入端点，直接声明不支持（网关层回 501），
+     * 避免把它们当成 OpenAI 端点硬打一个 404 回来。
+     */
+    override fun supportsEmbeddings(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun embeddings(req: EmbeddingsRequest, ctx: ProviderContext): JsonObject {
+        val body = buildJsonObject {
+            req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
+            put("model", ctx.upstreamModel)
+        }
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/embeddings",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
     }
 
     override fun classifyError(status: Int, body: String, headers: Map<String, String>): UpstreamErrorClass {
