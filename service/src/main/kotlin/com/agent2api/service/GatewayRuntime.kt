@@ -13,6 +13,7 @@ import com.agent2api.http.ServerConfig
 import com.agent2api.http.UpstreamProxy
 import com.agent2api.http.defaultUpstreamHttp
 import com.agent2api.service.plugin.PluginManager
+import com.agent2api.service.plugin.PluginEgress
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -124,6 +125,7 @@ object GatewayRuntime {
                 GatewayStatus.markFailed(error.message ?: "上游代理配置无效")
                 throw IllegalStateException(error.message ?: "上游代理配置无效", error)
             }
+        PluginEgress.update(proxy)
         val http = defaultUpstreamHttp(proxy)
         val deps = GatewayDeps(
             catalogProvider = storage,
