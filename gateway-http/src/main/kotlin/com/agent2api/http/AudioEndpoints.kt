@@ -5,7 +5,9 @@ import com.agent2api.core.RequestStat
 import com.agent2api.core.checkModelScope
 import com.agent2api.core.copyWith
 import com.agent2api.core.str
+import com.agent2api.provider.AudioFilePart
 import com.agent2api.provider.SpeechRequest
+import com.agent2api.provider.TranscriptionRequest
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
@@ -15,13 +17,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 /**
  * OpenAI 语音接口。
  *
  * 已实现 `POST /v1/audio/speech`（文本转语音）：校验 → 解析模型 → [PassthroughForwarder]
  * 选号转发上游 `/audio/speech`，把上游返回的二进制音频原样回给客户端。
- * `transcriptions` / `translations` / `realtime` 仍未实现，网关回 501。
+ * 以及 `POST /v1/audio/transcriptions`（语音转写）：客户端用 multipart 上传 `file`，
+ * 网关校验后交给适配器重建 multipart 转发上游 `/audio/transcriptions`，响应体原样透传。
+ * `translations` / `realtime` 仍未实现，网关回 501。
  *
  * 源项目 `api/` 下没有音频模块（桌面版同样回 501），因此这里的参数口径按 OpenAI 公开契约
  * 与移动端实际需要定：`model`、`input`、`voice` 必填，其余字段按允许清单校验。
@@ -76,6 +81,73 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
         } catch (unexpected: Exception) {
             val error = GatewayError(500, "网关内部错误：${unexpected.message ?: unexpected.javaClass.simpleName}")
             record(requestId, startedAt, model, tracker, false, 500, error, auth)
+            call.respondGatewayError(error)
+        }
+    }
+
+    suspend fun transcriptions(call: ApplicationCall) {
+        call.applyCors()
+        val startedAt = deps.clock()
+        val tracker = AttemptTracker()
+        var requestId = ""
+        var model = ""
+        var auth: AuthContext? = null
+
+        try {
+            val authContext = call.authenticate(deps).also { auth = it }
+            requestId = call.resolveRequestId(deps)
+            call.response.header(ServerConfig.REQUEST_ID_HEADER, requestId)
+
+            val contentType = call.request.headers[HttpHeaders.ContentType].orEmpty()
+            val boundary = MultipartBody.boundaryOf(contentType)
+                ?: throw GatewayError.badRequest("请求必须是 multipart/form-data")
+            val body = call.receiveBodyBytes(config.maxBodyBytes)
+            val parts = runCatching { MultipartBody.parse(body, boundary).parts }
+                .getOrElse { throw GatewayError.badRequest("multipart 请求体解析失败") }
+
+            val (fields, file) = validateTranscription(parts)
+
+            val resolved = deps.catalogProvider.current().resolve(fields.str("model"))
+            checkModelScope(resolved.model, authContext.scopeModels)?.let { throw it }
+            model = resolved.model
+
+            val result = forwarder.forward(
+                payload = fields,
+                resolved = resolved,
+                requestId = requestId,
+                nowMs = startedAt,
+                tracker = tracker,
+                label = "语音转写（Audio）",
+                supports = { adapter, providerConfig -> adapter.supportsTranscription(providerConfig) },
+                send = { adapter, ctx, p ->
+                    adapter.transcribe(
+                        TranscriptionRequest(
+                            fields = p,
+                            file = AudioFilePart(
+                                filename = file.filename?.takeIf { it.isNotBlank() } ?: "audio",
+                                contentType = file.contentType,
+                                bytes = file.bytes,
+                            ),
+                        ),
+                        ctx,
+                    )
+                },
+            )
+
+            val mime = result.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
+                ?: mimeForTranscription(fields.str("response_format"))
+            call.response.header(HttpHeaders.ContentType, mime)
+            call.respondBytes(result.bytes, ContentType.parse(mime))
+            record(requestId, startedAt, model, tracker, true, 200, null, auth, "audio_transcription")
+        } catch (error: GatewayError) {
+            record(requestId, startedAt, model, tracker, false, error.safeStatus, error, auth, "audio_transcription")
+            call.respondGatewayError(error)
+        } catch (cancelled: CancellationException) {
+            record(requestId, startedAt, model, tracker, false, 499, null, auth, "audio_transcription")
+            throw cancelled
+        } catch (unexpected: Exception) {
+            val error = GatewayError(500, "网关内部错误：${unexpected.message ?: unexpected.javaClass.simpleName}")
+            record(requestId, startedAt, model, tracker, false, 500, error, auth, "audio_transcription")
             call.respondGatewayError(error)
         }
     }
@@ -144,6 +216,64 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
         else -> "audio/mpeg"
     }
 
+    // ───────────────────────── 语音转写 ─────────────────────────
+
+    internal fun validateTranscription(parts: List<MultipartBody.Part>): Pair<JsonObject, MultipartBody.Part> {
+        val file = parts.firstOrNull { it.name == "file" }
+            ?: throw GatewayError.badRequest("缺少 file 文件字段")
+        if (file.bytes.isEmpty()) throw GatewayError.badRequest("file 不能是空文件")
+        if (file.bytes.size > MAX_AUDIO_BYTES) {
+            throw GatewayError.badRequest("file 最大 ${MAX_AUDIO_BYTES / 1024 / 1024} MB")
+        }
+
+        var result = buildJsonObject {
+            parts.filter { it.name != "file" }.forEach { part ->
+                put(part.name, JsonPrimitive(part.bytes.toString(Charsets.UTF_8)))
+            }
+        }
+        result.keys.firstOrNull { it !in TRANSCRIPTION_FIELDS }?.let {
+            throw GatewayError.badRequest("当前语音转写不支持参数 $it")
+        }
+
+        val model = (result["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+        if (model.isEmpty()) throw GatewayError.badRequest("model 必须是非空字符串")
+        result = result.copyWith("model", JsonPrimitive(model))
+
+        checkEnum(result, "response_format", TRANSCRIPTION_FORMATS)
+        if (result["response_format"] == null || result["response_format"] is JsonNull) {
+            result = result.copyWith("response_format", JsonPrimitive("json"))
+        }
+
+        result["temperature"]?.takeIf { it !is JsonNull }?.let { value ->
+            val number = (value as? JsonPrimitive)?.content?.toDoubleOrNull()
+            if (number == null || number < 0.0 || number > 1.0) {
+                throw GatewayError.badRequest("temperature 必须是 0 到 1 之间的数字")
+            }
+        }
+        result["language"]?.takeIf { it !is JsonNull }?.let { value ->
+            val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw GatewayError.badRequest("language 必须是字符串")
+            if (text.length > MAX_LANGUAGE_CHARS) {
+                throw GatewayError.badRequest("language 最多 $MAX_LANGUAGE_CHARS 个字符")
+            }
+        }
+        result["prompt"]?.takeIf { it !is JsonNull }?.let { value ->
+            val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: throw GatewayError.badRequest("prompt 必须是字符串")
+            if (text.length > MAX_PROMPT_CHARS) {
+                throw GatewayError.badRequest("prompt 最多 $MAX_PROMPT_CHARS 个字符")
+            }
+        }
+        return result to file
+    }
+
+    internal fun mimeForTranscription(format: String?): String = when (format) {
+        "text" -> "text/plain; charset=utf-8"
+        "srt" -> "application/x-subrip; charset=utf-8"
+        "vtt" -> "text/vtt; charset=utf-8"
+        else -> "application/json"
+    }
+
     // ───────────────────────── 记账 ─────────────────────────
 
     private fun record(
@@ -155,13 +285,14 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
         status: Int,
         error: GatewayError?,
         auth: AuthContext?,
+        protocol: String = "audio_speech",
     ) {
         runCatching {
             deps.stats.record(
                 RequestStat(
                     requestId = requestId,
                     tsMs = startedAt,
-                    protocol = "audio_speech",
+                    protocol = protocol,
                     model = model,
                     provider = tracker.provider,
                     accountId = tracker.accountId,
@@ -185,11 +316,18 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
         const val MAX_INPUT_CHARS = 4_096
         const val MAX_VOICE_CHARS = 64
         const val MAX_INSTRUCTIONS_CHARS = 8_192
+        const val MAX_AUDIO_BYTES = 25 * 1024 * 1024
+        const val MAX_LANGUAGE_CHARS = 64
+        const val MAX_PROMPT_CHARS = 1_024
 
         private val FORMATS = setOf("mp3", "opus", "aac", "flac", "wav", "pcm")
+
+        private val TRANSCRIPTION_FORMATS = setOf("json", "text", "srt", "verbose_json", "vtt")
 
         private val SUPPORTED_FIELDS = setOf(
             "model", "input", "voice", "response_format", "speed", "instructions", "stream_format", "user",
         )
+
+        private val TRANSCRIPTION_FIELDS = setOf("model", "language", "prompt", "response_format", "temperature")
     }
 }

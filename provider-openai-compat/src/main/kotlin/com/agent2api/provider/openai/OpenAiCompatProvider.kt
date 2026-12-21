@@ -32,6 +32,8 @@ import com.agent2api.provider.RequestPolicy
 import com.agent2api.provider.RerankRequest
 import com.agent2api.provider.SpeechAudio
 import com.agent2api.provider.SpeechRequest
+import com.agent2api.provider.TranscriptionRequest
+import com.agent2api.provider.TranscriptionResult
 import com.agent2api.provider.ToolCall
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
@@ -352,6 +354,58 @@ class OpenAiCompatProvider(
         val bytes = response.body.collectBytes()
         if (bytes.isEmpty()) throw UpstreamException(502, "上游返回了空的音频响应")
         return SpeechAudio(bytes, response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value)
+    }
+
+    /** 语音转写走 OpenAI 兼容的 multipart `/audio/transcriptions`；Anthropic/Responses 协议不支持。 */
+    override fun supportsTranscription(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun transcribe(req: TranscriptionRequest, ctx: ProviderContext): TranscriptionResult {
+        val boundary = "----agent2api" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val out = java.io.ByteArrayOutputStream()
+        fun line(text: String) = out.write((text + "\r\n").toByteArray(Charsets.UTF_8))
+        fun textPart(name: String, value: String) {
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"$name\"")
+            line("")
+            line(value)
+        }
+
+        textPart("model", ctx.upstreamModel)
+        req.fields.forEach { (key, value) ->
+            if (key == "model") return@forEach
+            val text = (value as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: value.toString()
+            textPart(key, text)
+        }
+        line("--$boundary")
+        line("Content-Disposition: form-data; name=\"file\"; filename=\"${req.file.filename.replace("\"", "")}\"")
+        line("Content-Type: ${req.file.contentType ?: "application/octet-stream"}")
+        line("")
+        out.write(req.file.bytes)
+        line("")
+        line("--$boundary--")
+        line("")
+
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "multipart/form-data; boundary=$boundary"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/audio/transcriptions",
+                headers = headers,
+                bodyBytes = out.toByteArray(),
+            ),
+        )
+        if (response.status !in 200..299) {
+            val text = response.body.collectText()
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val bytes = response.body.collectBytes()
+        if (bytes.isEmpty()) throw UpstreamException(502, "上游返回了空的转写响应")
+        return TranscriptionResult(
+            bytes,
+            response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value,
+        )
     }
 
     override suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject {

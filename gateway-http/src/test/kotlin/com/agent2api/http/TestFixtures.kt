@@ -29,6 +29,8 @@ import com.agent2api.provider.ProviderResponse
 import com.agent2api.provider.ProviderUsage
 import com.agent2api.provider.RerankRequest
 import com.agent2api.provider.SpeechAudio
+import com.agent2api.provider.TranscriptionRequest
+import com.agent2api.provider.TranscriptionResult
 import com.agent2api.provider.SpeechRequest
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
@@ -255,6 +257,29 @@ class FakeProvider(
         calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
         throwIfScheduled(ctx)
         return SpeechAudio(speechAudio, speechContentType)
+    }
+
+    /** 是否声明支持语音转写；关掉后网关应回 501。 */
+    var transcriptionSupported: Boolean = true
+
+    /** 语音转写返回的响应体与 MIME。 */
+    var transcriptionBytes: ByteArray = """{"text":"你好"}""".toByteArray()
+    var transcriptionContentType: String? = "application/json"
+
+    /** 每次语音转写命中的账号（按顺序）。 */
+    val transcriptionAccounts = mutableListOf<Long>()
+
+    /** 最近一次语音转写收到的请求（用于断言字段与文件透传）。 */
+    var lastTranscriptionRequest: TranscriptionRequest? = null
+
+    override fun supportsTranscription(config: ProviderConfig): Boolean = transcriptionSupported
+
+    override suspend fun transcribe(req: TranscriptionRequest, ctx: ProviderContext): TranscriptionResult {
+        transcriptionAccounts += ctx.accountId
+        lastTranscriptionRequest = req
+        calls += Call(ctx.accountId, (req.fields["model"] as? JsonPrimitive)?.content ?: "", ctx.upstreamModel, false)
+        throwIfScheduled(ctx)
+        return TranscriptionResult(transcriptionBytes, transcriptionContentType)
     }
 
     override suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject {
