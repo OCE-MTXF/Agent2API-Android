@@ -85,7 +85,29 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
         }
     }
 
-    suspend fun transcriptions(call: ApplicationCall) {
+    suspend fun transcriptions(call: ApplicationCall) = speechToText(
+        call = call,
+        supportedFields = TRANSCRIPTION_FIELDS,
+        unsupportedLabel = "当前语音转写不支持参数",
+        protocol = "audio_transcription",
+        label = "语音转写（Audio）",
+    )
+
+    suspend fun translations(call: ApplicationCall) = speechToText(
+        call = call,
+        supportedFields = TRANSLATION_FIELDS,
+        unsupportedLabel = "当前语音翻译不支持参数",
+        protocol = "audio_translation",
+        label = "语音翻译（Audio）",
+    )
+
+    private suspend fun speechToText(
+        call: ApplicationCall,
+        supportedFields: Set<String>,
+        unsupportedLabel: String,
+        protocol: String,
+        label: String,
+    ) {
         call.applyCors()
         val startedAt = deps.clock()
         val tracker = AttemptTracker()
@@ -105,7 +127,7 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
             val parts = runCatching { MultipartBody.parse(body, boundary).parts }
                 .getOrElse { throw GatewayError.badRequest("multipart 请求体解析失败") }
 
-            val (fields, file) = validateTranscription(parts)
+            val (fields, file) = validateTranscription(parts, supportedFields, unsupportedLabel)
 
             val resolved = deps.catalogProvider.current().resolve(fields.str("model"))
             checkModelScope(resolved.model, authContext.scopeModels)?.let { throw it }
@@ -117,7 +139,7 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
                 requestId = requestId,
                 nowMs = startedAt,
                 tracker = tracker,
-                label = "语音转写（Audio）",
+                label = label,
                 supports = { adapter, providerConfig -> adapter.supportsTranscription(providerConfig) },
                 send = { adapter, ctx, p ->
                     adapter.transcribe(
@@ -138,16 +160,16 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
                 ?: mimeForTranscription(fields.str("response_format"))
             call.response.header(HttpHeaders.ContentType, mime)
             call.respondBytes(result.bytes, ContentType.parse(mime))
-            record(requestId, startedAt, model, tracker, true, 200, null, auth, "audio_transcription")
+            record(requestId, startedAt, model, tracker, true, 200, null, auth, protocol)
         } catch (error: GatewayError) {
-            record(requestId, startedAt, model, tracker, false, error.safeStatus, error, auth, "audio_transcription")
+            record(requestId, startedAt, model, tracker, false, error.safeStatus, error, auth, protocol)
             call.respondGatewayError(error)
         } catch (cancelled: CancellationException) {
-            record(requestId, startedAt, model, tracker, false, 499, null, auth, "audio_transcription")
+            record(requestId, startedAt, model, tracker, false, 499, null, auth, protocol)
             throw cancelled
         } catch (unexpected: Exception) {
             val error = GatewayError(500, "网关内部错误：${unexpected.message ?: unexpected.javaClass.simpleName}")
-            record(requestId, startedAt, model, tracker, false, 500, error, auth, "audio_transcription")
+            record(requestId, startedAt, model, tracker, false, 500, error, auth, protocol)
             call.respondGatewayError(error)
         }
     }
@@ -218,7 +240,11 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
 
     // ───────────────────────── 语音转写 ─────────────────────────
 
-    internal fun validateTranscription(parts: List<MultipartBody.Part>): Pair<JsonObject, MultipartBody.Part> {
+    internal fun validateTranscription(
+        parts: List<MultipartBody.Part>,
+        supportedFields: Set<String> = TRANSCRIPTION_FIELDS,
+        unsupportedLabel: String = "当前语音转写不支持参数",
+    ): Pair<JsonObject, MultipartBody.Part> {
         val file = parts.firstOrNull { it.name == "file" }
             ?: throw GatewayError.badRequest("缺少 file 文件字段")
         if (file.bytes.isEmpty()) throw GatewayError.badRequest("file 不能是空文件")
@@ -231,8 +257,8 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
                 put(part.name, JsonPrimitive(part.bytes.toString(Charsets.UTF_8)))
             }
         }
-        result.keys.firstOrNull { it !in TRANSCRIPTION_FIELDS }?.let {
-            throw GatewayError.badRequest("当前语音转写不支持参数 $it")
+        result.keys.firstOrNull { it !in supportedFields }?.let {
+            throw GatewayError.badRequest("$unsupportedLabel $it")
         }
 
         val model = (result["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
@@ -329,5 +355,7 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
         )
 
         private val TRANSCRIPTION_FIELDS = setOf("model", "language", "prompt", "response_format", "temperature")
+
+        private val TRANSLATION_FIELDS = TRANSCRIPTION_FIELDS - "language"
     }
 }
