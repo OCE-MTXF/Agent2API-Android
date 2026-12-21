@@ -41,6 +41,7 @@ gradle :app:assembleDebug
 | 计数 | `POST /v1/messages/count_tokens` | 估算 token 数 |
 | OpenAI Embeddings | `POST /v1/embeddings` | 校验规则与桌面版一致，响应体原样透传；Anthropic 协议上游回 501 |
 | Rerank 重排 | `POST /v1/rerank` | 校验规则与桌面版一致（多模态 query/documents、top_n/rank_fields 等），响应体原样透传 |
+| 图片生成 | `POST /v1/images/generations` | 非流式，校验规则与桌面版一致；需显式传 `model`（Android 暂不做图片模型自动挑选）；`/v1/images/edits`、`/v1/images/variations` 仍回 501 |
 | 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
 | 健康检查 | `GET /healthz` | 免鉴权 |
 | Ollama 探针 | `GET /api/version`、`GET /api/tags`、`GET /api/ps`、`POST /api/show` | 免鉴权只读，带 Key 时按模型名单过滤 |

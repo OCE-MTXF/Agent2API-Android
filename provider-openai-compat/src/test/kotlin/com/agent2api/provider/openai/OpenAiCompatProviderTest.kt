@@ -3,6 +3,7 @@ package com.agent2api.provider.openai
 import com.agent2api.core.SseFrame
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.EmbeddingsRequest
+import com.agent2api.provider.ImageGenerationRequest
 import com.agent2api.provider.OutboundRequest
 import com.agent2api.provider.ProviderChunk
 import com.agent2api.provider.ProviderConfig
@@ -396,6 +397,40 @@ class OpenAiCompatProviderTest {
         assertTrue(provider.supportsRerank(ProviderConfig(providerId = "p")))
         assertTrue(
             !provider.supportsRerank(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
+    }
+
+    // ── Images ──
+
+    @Test
+    fun imagesPostsToGenerationsEndpointAndRewritesModel() = runTest {
+        val http = FakeHttp {
+            response(body = """{"created":1,"data":[{"b64_json":"AAA"}]}""")
+        }
+        val provider = OpenAiCompatProvider(http)
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("prompt", "一只猫")
+        }
+
+        val result = provider.generateImages(ImageGenerationRequest(payload, "real-model"), context())
+
+        assertEquals(1, (result["data"] as kotlinx.serialization.json.JsonArray).size)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/images/generations", sent.url)
+        assertTrue(sent.body!!.contains("\"model\":\"real-model\""))
+        assertTrue(sent.body!!.contains("\"prompt\":\"一只猫\""))
+    }
+
+    @Test
+    fun imageGenerationSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsImageGeneration(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsImageGeneration(
                 ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
             ),
         )

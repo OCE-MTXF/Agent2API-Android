@@ -13,6 +13,7 @@ import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ChatRequestPlan
 import com.agent2api.provider.DefaultProviderRegistry
 import com.agent2api.provider.EmbeddingsRequest
+import com.agent2api.provider.ImageGenerationRequest
 import com.agent2api.provider.ProviderRegistry
 import com.agent2api.provider.ModelDescriptor
 import com.agent2api.provider.ProviderAdapter
@@ -156,6 +157,27 @@ class FakeProvider(
     /** 每次重排调用命中的账号（按顺序）。 */
     val rerankAccounts = mutableListOf<Long>()
 
+    /** 是否声明支持图片生成；关掉后网关应回 501。 */
+    var imageGenerationSupported: Boolean = true
+
+    /** 图片生成返回的上游原始响应体。 */
+    var imageGenerationResponse: JsonObject = buildJsonObject {
+        put("created", 1_700_000_000)
+        putJsonArray("data") {
+            add(
+                buildJsonObject {
+                    put("b64_json", "iVBORw0KGgo=")
+                },
+            )
+        }
+    }
+
+    /** 每次图片生成命中的账号（按顺序）。 */
+    val imageGenerationAccounts = mutableListOf<Long>()
+
+    /** 最近一次图片生成收到的原始请求体（用于断言网关补的默认值）。 */
+    var lastImagePayload: JsonObject? = null
+
     override suspend fun listModels(ctx: ProviderContext): List<ModelDescriptor> = emptyList()
 
     override fun supportsEmbeddings(config: ProviderConfig): Boolean = embeddingsSupported
@@ -174,6 +196,16 @@ class FakeProvider(
         calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
         throwIfScheduled(ctx)
         return rerankResponse
+    }
+
+    override fun supportsImageGeneration(config: ProviderConfig): Boolean = imageGenerationSupported
+
+    override suspend fun generateImages(req: ImageGenerationRequest, ctx: ProviderContext): JsonObject {
+        imageGenerationAccounts += ctx.accountId
+        lastImagePayload = req.payload
+        calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
+        throwIfScheduled(ctx)
+        return imageGenerationResponse
     }
 
     override suspend fun validateCredentials(credentials: ProviderCredentials, config: ProviderConfig): ValidationResult =

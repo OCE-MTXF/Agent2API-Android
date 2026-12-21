@@ -32,6 +32,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
     val chats = ChatEndpoints(deps, config)
     val embeddings = EmbeddingEndpoints(deps, config)
     val rerank = RerankEndpoints(deps, config)
+    val imageGeneration = ImageGenerationEndpoints(deps, config)
 
     routing {
         get("/health") {
@@ -65,9 +66,9 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         // OpenAI Embeddings：校验沿用源规则，账号调度复用同一套优先级 + 冷却，响应体原样透传。
         post("/v1/embeddings") { embeddings.create(call) }
         post("/v1/rerank") { rerank.create(call) }
+        post("/v1/images/generations") { imageGeneration.create(call) }
 
         // ── 源项目已存在、Android 版尚未实现的路由：501 ──
-        notImplemented("POST", "/v1/images/generations")
         notImplemented("POST", "/v1/images/edits")
         notImplemented("POST", "/v1/audio/speech")
         notImplemented("POST", "/v1/audio/transcriptions")
