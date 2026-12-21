@@ -33,6 +33,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
     val embeddings = EmbeddingEndpoints(deps, config)
     val rerank = RerankEndpoints(deps, config)
     val imageGeneration = ImageGenerationEndpoints(deps, config)
+    val imageEdit = ImageEditEndpoints(deps, config)
 
     routing {
         get("/health") {
@@ -67,9 +68,9 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/v1/embeddings") { embeddings.create(call) }
         post("/v1/rerank") { rerank.create(call) }
         post("/v1/images/generations") { imageGeneration.create(call) }
+        post("/v1/images/edits") { imageEdit.edit(call) }
 
         // ── 源项目已存在、Android 版尚未实现的路由：501 ──
-        notImplemented("POST", "/v1/images/edits")
         notImplemented("POST", "/v1/audio/speech")
         notImplemented("POST", "/v1/audio/transcriptions")
         notImplemented("POST", "/v1/audio/translations")

@@ -188,6 +188,12 @@ data class ImageGenerationRequest(
     val model: String,
 )
 
+/** 图片编辑请求（`POST /v1/images/edits`）。[payload] 里的 `images[].image_url` 已规范成 data URL。 */
+data class ImageEditRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
 enum class UpstreamResponseKind { CHAT, RESPONSES, ANTHROPIC, AI_SDK_NDJSON, ANTIGRAVITY_GEMINI, IMAGES }
 
 data class RequestPolicy(
@@ -270,6 +276,8 @@ data class OutboundRequest(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val body: String? = null,
+    /** 二进制请求体（multipart 等）；设置后优先于 [body]。 */
+    val bodyBytes: ByteArray? = null,
     val timeoutMs: Long = 300_000,
 )
 
@@ -345,6 +353,13 @@ interface ProviderAdapter {
     /** 转发一次图片生成请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
     suspend fun generateImages(req: ImageGenerationRequest, ctx: ProviderContext): JsonObject =
         throw UnsupportedOperationException("provider ${metadata.id.value} 不支持图片生成接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/images/edits` 转发；不支持时网关层回 501。 */
+    fun supportsImageEditing(config: ProviderConfig): Boolean = false
+
+    /** 转发一次图片编辑（multipart）请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
+    suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持图片编辑接口")
 
     fun classifyError(status: Int, body: String, headers: Map<String, String> = emptyMap()): UpstreamErrorClass
 

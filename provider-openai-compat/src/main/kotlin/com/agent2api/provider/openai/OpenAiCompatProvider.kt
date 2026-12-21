@@ -12,6 +12,7 @@ import com.agent2api.core.toSseFrames
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ChatRequestPlan
 import com.agent2api.provider.EmbeddingsRequest
+import com.agent2api.provider.ImageEditRequest
 import com.agent2api.provider.ImageGenerationRequest
 import com.agent2api.provider.ModelDescriptor
 import com.agent2api.provider.OutboundRequest
@@ -317,6 +318,86 @@ class OpenAiCompatProvider(
         }
         return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
             ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /** 图片编辑走 OpenAI 兼容的 multipart `/images/edits`；Anthropic/Responses 协议不支持。 */
+    override fun supportsImageEditing(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject {
+        val boundary = "----agent2api" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val out = java.io.ByteArrayOutputStream()
+        fun line(text: String) = out.write((text + "\r\n").toByteArray(Charsets.UTF_8))
+        fun field(name: String, value: String) {
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"$name\"")
+            line("")
+            line(value)
+        }
+        fun file(name: String, filename: String, mime: String, bytes: ByteArray) {
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"$name\"; filename=\"$filename\"")
+            line("Content-Type: $mime")
+            line("")
+            out.write(bytes)
+            line("")
+        }
+
+        val images = req.payload["images"] as? JsonArray ?: JsonArray(emptyList())
+        val imageField = if (images.size > 1) "image[]" else "image"
+        for ((index, element) in images.withIndex()) {
+            val url = ((element as? JsonObject)?.get("image_url") as? JsonPrimitive)?.content ?: continue
+            val decoded = decodeDataUrl(url)
+            if (decoded == null) {
+                field("images", url)
+            } else {
+                file(imageField, "image$index.${decoded.first}", decoded.second, decoded.third)
+            }
+        }
+        for ((key, value) in req.payload) {
+            if (key == "images") continue
+            val text = if (key == "model") {
+                ctx.upstreamModel
+            } else {
+                when (value) {
+                    is JsonPrimitive -> value.content
+                    else -> value.toString()
+                }
+            }
+            field(key, text)
+        }
+        line("--$boundary--")
+
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "multipart/form-data; boundary=$boundary"
+        headers["Accept"] = "application/json"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/images/edits",
+                headers = headers,
+                bodyBytes = out.toByteArray(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /** `data:image/png;base64,...` → (扩展名, MIME, 字节)；非 data URL 返回 null。 */
+    private fun decodeDataUrl(url: String): Triple<String, String, ByteArray>? {
+        if (!url.startsWith("data:")) return null
+        val comma = url.indexOf(',')
+        if (comma < 0) return null
+        val meta = url.substring("data:".length, comma)
+        if (!meta.endsWith(";base64")) return null
+        val mime = meta.substringBefore(';').takeIf { it.startsWith("image/") } ?: return null
+        val bytes = runCatching { java.util.Base64.getDecoder().decode(url.substring(comma + 1)) }.getOrNull()
+            ?: return null
+        val ext = mime.substringAfter('/').replace("jpeg", "jpg")
+        return Triple(ext, mime, bytes)
     }
 
     override fun classifyError(status: Int, body: String, headers: Map<String, String>): UpstreamErrorClass {

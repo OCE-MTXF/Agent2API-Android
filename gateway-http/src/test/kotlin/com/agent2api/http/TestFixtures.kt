@@ -14,6 +14,7 @@ import com.agent2api.provider.ChatRequestPlan
 import com.agent2api.provider.DefaultProviderRegistry
 import com.agent2api.provider.EmbeddingsRequest
 import com.agent2api.provider.ImageGenerationRequest
+import com.agent2api.provider.ImageEditRequest
 import com.agent2api.provider.ProviderRegistry
 import com.agent2api.provider.ModelDescriptor
 import com.agent2api.provider.ProviderAdapter
@@ -206,6 +207,37 @@ class FakeProvider(
         calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
         throwIfScheduled(ctx)
         return imageGenerationResponse
+    }
+
+    /** 是否声明支持图片编辑；关掉后网关应回 501。 */
+    var imageEditingSupported: Boolean = true
+
+    /** 图片编辑返回的上游原始响应体。 */
+    var imageEditResponse: JsonObject = buildJsonObject {
+        put("created", 1_700_000_000)
+        putJsonArray("data") {
+            add(
+                buildJsonObject {
+                    put("b64_json", "iVBORw0KGgo=")
+                },
+            )
+        }
+    }
+
+    /** 每次图片编辑命中的账号（按顺序）。 */
+    val imageEditAccounts = mutableListOf<Long>()
+
+    /** 最近一次图片编辑收到的原始请求体（用于断言 images 已规范成 data URL）。 */
+    var lastImageEditPayload: JsonObject? = null
+
+    override fun supportsImageEditing(config: ProviderConfig): Boolean = imageEditingSupported
+
+    override suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject {
+        imageEditAccounts += ctx.accountId
+        lastImageEditPayload = req.payload
+        calls += Call(ctx.accountId, req.model, (req.payload["model"] as? JsonPrimitive)?.content, false)
+        throwIfScheduled(ctx)
+        return imageEditResponse
     }
 
     override suspend fun validateCredentials(credentials: ProviderCredentials, config: ProviderConfig): ValidationResult =
