@@ -34,6 +34,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
     val rerank = RerankEndpoints(deps, config)
     val imageGeneration = ImageGenerationEndpoints(deps, config)
     val imageEdit = ImageEditEndpoints(deps, config)
+    val gemini = GeminiEndpoints(deps, chats)
 
     routing {
         get("/health") {
@@ -49,6 +50,11 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         // Claude Desktop 3P：模型发现用编码路由 ID，对话入口复用 Anthropic 口径并还原模型名。
         get("/claude-desktop/v1/models") { models.claudeDesktopModels(call) }
         post("/claude-desktop/v1/messages") { chats.chat(call, ClientProtocol.ANTHROPIC, claudeDesktop = true) }
+
+        // Google Gemini 原生入站（源 api/gemini.rs）：模型发现 + generateContent/countTokens。
+        get("/v1beta/models") { gemini.listModels(call) }
+        get("/v1beta/models/{tail...}") { gemini.getModel(call, call.parameters["tail"].orEmpty()) }
+        post("/v1beta/models/{tail...}") { gemini.dispatch(call, call.parameters["tail"].orEmpty()) }
 
         // Ollama 兼容探针（源 api/ollama.rs 的只读端点）：非强制鉴权，带 Key 按名单过滤。
         get("/api/version") { ollama.version(call) }

@@ -58,6 +58,20 @@ fun ApplicationCall.applyCors() {
 fun ApplicationCall.authenticate(deps: GatewayDeps): AuthContext =
     deps.authenticator.authenticate(headerReader())
 
+/**
+ * Gemini 原生入口的鉴权：客户端把 Key 放在 `?key=` 或 `x-goog-api-key` 头，
+ * 两者都先折算成 `x-api-key` 再走统一鉴权，避免各入口各写一套 Key 解析。
+ */
+fun ApplicationCall.authenticateGemini(deps: GatewayDeps): AuthContext {
+    val queryKey = request.queryParameters["key"]?.trim()?.takeIf { it.isNotEmpty() }
+    val googKey = request.headers["x-goog-api-key"]?.trim()?.takeIf { it.isNotEmpty() }
+    val resolved = googKey ?: queryKey
+    val reader = HeaderReader { name ->
+        if (name.equals("x-api-key", ignoreCase = true)) request.headers["x-api-key"] ?: resolved else request.headers[name]
+    }
+    return deps.authenticator.authenticate(reader)
+}
+
 /** 生成或沿用请求 ID（源 `capture_inbound_request_id`：客户端带了就沿用）。 */
 fun ApplicationCall.resolveRequestId(deps: GatewayDeps): String {
     val inbound = request.headers[ServerConfig.REQUEST_ID_HEADER]?.trim()
@@ -123,6 +137,12 @@ suspend fun ApplicationCall.respondGatewayError(error: GatewayError, protocol: C
     error.retryAfterHeader()?.let { response.header(HttpHeaders.RetryAfter, it) }
     val body = protocol?.errorPayload(error, nowMs) ?: error.payload(nowMs)
     respondJson(error.safeStatus, body)
+}
+
+/** `/v1beta` 系列路由的错误统一走 Gemini 信封 `{error:{code,message,status}}`。 */
+suspend fun ApplicationCall.respondGeminiError(error: GatewayError) {
+    error.retryAfterHeader()?.let { response.header(HttpHeaders.RetryAfter, it) }
+    respondJson(error.safeStatus, com.agent2api.core.GeminiProtocol.errorBody(error.safeStatus, error.message))
 }
 
 /** 未实现的源项目路由：统一 501，便于客户端区分「路径错」与「本版未支持」。 */
