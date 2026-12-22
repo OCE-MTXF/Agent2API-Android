@@ -116,6 +116,8 @@ class GatewayDeps(
     val requestIdGenerator: () -> String = { "a2a_" + java.util.UUID.randomUUID().toString().replace("-", "") },
     /** 参考图外链下载器；默认走安全下载器（见 [SafeImageDownloader]），测试可替换。 */
     val imageFetcher: ImageFetcher = SafeImageDownloader(),
+    /** 生成图片转码器（`output_format` / `output_compression` 需要重新编码时使用）；Android 侧由 service 模块注入。 */
+    val imageTranscoder: ImageTranscoder? = null,
 )
 
 /** 源项目 `/v1/models` 的一行（带额外元信息供前端模型管理页使用，对齐源 `models_response`）。 */

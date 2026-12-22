@@ -10,6 +10,9 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,7 +32,7 @@ class ImageGenerationEndpointsTest {
         }
 
         assertEquals(HttpStatusCode.OK, response.status)
-        assertTrue(response.bodyAsText().contains("\"b64_json\":\"iVBORw0KGgo=\""))
+        assertTrue(response.bodyAsText().contains("\"b64_json\":\"$TINY_PNG_BASE64\""))
         assertEquals("images_generations", stats.stats.single().protocol)
     }
 
@@ -83,8 +86,19 @@ class ImageGenerationEndpointsTest {
 
     @Test
     fun acceptsValidOptionalFields() = testApplication {
-        val provider = FakeProvider()
-        application { gatewayModule(testDeps(provider = provider), ServerConfig()) }
+        val provider = FakeProvider().apply {
+            imageGenerationResponse = buildJsonObject {
+                put("created", 1_700_000_000)
+                putJsonArray("data") {
+                    add(buildJsonObject { put("b64_json", TINY_PNG_BASE64) })
+                    add(buildJsonObject { put("b64_json", TINY_PNG_BASE64) })
+                }
+            }
+        }
+        // 请求 output_format=jpeg：需要注入转码器，这里用恒等替身。
+        application {
+            gatewayModule(testDeps(provider = provider, transcoder = ImageTranscoder { bytes, _, _ -> bytes }), ServerConfig())
+        }
 
         val response = client.post("/v1/images/generations") {
             contentType(ContentType.Application.Json)

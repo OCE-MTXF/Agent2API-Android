@@ -71,8 +71,9 @@ class ImageEditEndpoints(private val deps: GatewayDeps, private val config: Serv
                 supports = { adapter, providerConfig -> adapter.supportsImageEditing(providerConfig) },
                 send = { adapter, ctx, p -> adapter.editImages(ImageEditRequest(p, ctx.upstreamModel), ctx) },
             )
-            call.respondJson(200, body)
-            record(requestId, startedAt, model, tracker, true, 200, body, null, auth)
+            val output = ImageOutputNormalizer(deps, config).normalize(payload, body, call)
+            call.respondJson(200, output)
+            record(requestId, startedAt, model, tracker, true, 200, output, null, auth)
         } catch (error: GatewayError) {
             record(requestId, startedAt, model, tracker, false, error.safeStatus, null, error, auth)
             call.respondGatewayError(error)

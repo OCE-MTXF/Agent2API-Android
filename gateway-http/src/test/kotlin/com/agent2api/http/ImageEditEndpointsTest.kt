@@ -50,7 +50,7 @@ class ImageEditEndpointsTest {
         }
 
         assertEquals(HttpStatusCode.OK, response.status)
-        assertTrue(response.bodyAsText().contains("\"b64_json\":\"iVBORw0KGgo=\""))
+        assertTrue(response.bodyAsText().contains("\"b64_json\":\"$TINY_PNG_BASE64\""))
         val payload = provider.lastImageEditPayload!!
         val images = payload["images"] as JsonArray
         assertEquals(1, images.size)
