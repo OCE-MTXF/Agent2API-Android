@@ -6,8 +6,8 @@ import java.util.Base64
 /**
  * 参考图输入归一（对齐源 `api/image_input.rs` 的校验口径）。
  *
- * Android 版只接受 `data:image/...;base64` 内联图；外链参考图需要下载回源，
- * 当前回明确的 400 提示改用 data URL（已在文档记录为已知差异）。
+ * 接受 `data:image/...;base64` 内联图，也接受无凭证的 http(s) 外链：外链先经 [ImageFetcher]
+ * 安全下载（对齐源 `image_output::download`），下载或校验失败都按桌面版口径回 400。
  */
 internal object ImageInput {
 
@@ -17,22 +17,43 @@ internal object ImageInput {
     const val MAX_INLINE_BYTES = 14 * 1024 * 1024
     private const val MAX_EDGE = 8192
 
-    /** 把 `image_url` 归一成规范的 data URL；不合法时抛 400。 */
-    fun normalize(url: String): String {
+    /** 把 `image_url` 归一成规范的 data URL；外链会下载回源。不合法时抛 400，图片过大时抛 413。 */
+    suspend fun normalize(url: String, fetcher: ImageFetcher): String {
         if (!url.startsWith("data:")) {
-            if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
-                throw GatewayError.badRequest("Android 版图片编辑暂不支持外链参考图，请改用 data:image/...;base64 内联")
-            }
-            throw GatewayError.badRequest("参考图必须使用 data:image/...;base64 格式")
+            return canonical(download(url, fetcher))
         }
         val comma = url.indexOf(',')
-        if (comma < 0) throw GatewayError.badRequest("参考图必须使用 data:image/...;base64 格式")
+        if (comma < 0) throw GatewayError.badRequest("参考图 data URL 无效")
         val meta = url.substring("data:".length, comma)
         if (!meta.endsWith(";base64") || !meta.substringBefore(';').startsWith("image/")) {
-            throw GatewayError.badRequest("参考图必须使用 data:image/...;base64 格式")
+            throw GatewayError.badRequest("参考图 data URL 无效")
         }
         val bytes = runCatching { Base64.getDecoder().decode(url.substring(comma + 1)) }.getOrNull()
             ?: throw GatewayError.badRequest("参考图 base64 无效")
+        return canonical(bytes)
+    }
+
+    private suspend fun download(url: String, fetcher: ImageFetcher): ByteArray {
+        val uri = try {
+            java.net.URI(url)
+        } catch (_: Exception) {
+            throw GatewayError.badRequest("参考图 URL 无效")
+        }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") {
+            if (uri.scheme.isNullOrEmpty()) throw GatewayError.badRequest("参考图 URL 无效")
+            throw GatewayError.badRequest("参考图只接受无凭证的 HTTP(S) URL")
+        }
+        if (!uri.userInfo.isNullOrEmpty()) throw GatewayError.badRequest("参考图只接受无凭证的 HTTP(S) URL")
+        val bytes = try {
+            fetcher.fetch(url)
+        } catch (error: GatewayError) {
+            throw GatewayError.badRequest("参考图下载失败：${error.message}")
+        }
+        return bytes
+    }
+
+    private fun canonical(bytes: ByteArray): String {
         if (bytes.size > MAX_IMAGE_BYTES) {
             throw GatewayError(413, "单张参考图不得超过 10 MiB")
         }

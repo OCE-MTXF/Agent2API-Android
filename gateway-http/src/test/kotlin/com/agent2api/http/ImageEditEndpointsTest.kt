@@ -107,7 +107,7 @@ class ImageEditEndpointsTest {
     }
 
     @Test
-    fun jsonAcceptsDataUrlAndRejectsExternalUrl() = testApplication {
+    fun jsonAcceptsDataUrl() = testApplication {
         val provider = FakeProvider()
         application { gatewayModule(testDeps(provider = provider), ServerConfig()) }
 
@@ -119,14 +119,97 @@ class ImageEditEndpointsTest {
         assertEquals(HttpStatusCode.OK, ok.status)
         val images = provider.lastImageEditPayload!!["images"] as JsonArray
         assertTrue(((images[0] as JsonObject)["image_url"] as JsonPrimitive).content.startsWith("data:image/png;base64,"))
+    }
 
-        val external = client.post("/v1/images/edits") {
+    @Test
+    fun jsonDownloadsExternalReferenceImage() = testApplication {
+        val provider = FakeProvider()
+        val fetcher = FakeImageFetcher().apply { responder = { pngBytes(4, 2) } }
+        application { gatewayModule(testDeps(provider = provider, fetcher = fetcher), ServerConfig()) }
+
+        val response = client.post("/v1/images/edits") {
             contentType(ContentType.Application.Json)
             header("x-api-key", "sk-test")
-            setBody("""{"model":"gpt-test","prompt":"猫","images":[{"image_url":"https://example.com/a.png"}]}""")
+            setBody("""{"model":"gpt-test","prompt":"猫","images":[{"image_url":"https://images.example.com/ref.png"}]}""")
         }
-        assertEquals(HttpStatusCode.BadRequest, external.status)
-        assertTrue(external.bodyAsText().contains("暂不支持外链参考图"))
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(listOf("https://images.example.com/ref.png"), fetcher.requested)
+        val images = provider.lastImageEditPayload!!["images"] as JsonArray
+        val expected = "data:image/png;base64," + Base64.getEncoder().encodeToString(pngBytes(4, 2))
+        assertEquals(expected, ((images[0] as JsonObject)["image_url"] as JsonPrimitive).content)
+    }
+
+    @Test
+    fun externalReferenceDownloadFailureBecomesBadRequest() = testApplication {
+        val provider = FakeProvider()
+        val fetcher = FakeImageFetcher().apply {
+            responder = {
+                throw com.agent2api.core.GatewayError(502, "拒绝从本机或内网地址下载上游图片", code = "image_generation_error")
+            }
+        }
+        application { gatewayModule(testDeps(provider = provider, fetcher = fetcher), ServerConfig()) }
+
+        val response = client.post("/v1/images/edits") {
+            contentType(ContentType.Application.Json)
+            header("x-api-key", "sk-test")
+            setBody("""{"model":"gpt-test","prompt":"猫","images":[{"image_url":"http://127.0.0.1/a.png"}]}""")
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertTrue(response.bodyAsText().contains("参考图下载失败：拒绝从本机或内网地址下载上游图片"))
+        assertEquals(null, provider.lastImageEditPayload)
+    }
+
+    @Test
+    fun externalReferenceMustBeUncredentialedHttpUrl() = testApplication {
+        val fetcher = FakeImageFetcher()
+        application { gatewayModule(testDeps(fetcher = fetcher), ServerConfig()) }
+
+        suspend fun post(url: String): Pair<HttpStatusCode, String> {
+            val response = client.post("/v1/images/edits") {
+                contentType(ContentType.Application.Json)
+                header("x-api-key", "sk-test")
+                setBody("""{"model":"gpt-test","prompt":"猫","images":[{"image_url":"$url"}]}""")
+            }
+            return response.status to response.bodyAsText()
+        }
+
+        val (credentialed, body1) = post("http://user:pass@images.example.com/a.png")
+        assertEquals(HttpStatusCode.BadRequest, credentialed)
+        assertTrue(body1.contains("参考图只接受无凭证的 HTTP(S) URL"))
+        val (ftp, body2) = post("ftp://images.example.com/a.png")
+        assertEquals(HttpStatusCode.BadRequest, ftp)
+        assertTrue(body2.contains("参考图只接受无凭证的 HTTP(S) URL"))
+        val (invalid, body3) = post("https://images.example.com/带 空格.png")
+        assertEquals(HttpStatusCode.BadRequest, invalid)
+        assertTrue(body3.contains("参考图 URL 无效"))
+        assertTrue(fetcher.requested.isEmpty())
+    }
+
+    @Test
+    fun externalReferenceIsValidatedLikeInlineImages() = testApplication {
+        val fetcher = FakeImageFetcher()
+        application { gatewayModule(testDeps(fetcher = fetcher), ServerConfig()) }
+
+        suspend fun post(url: String): Pair<HttpStatusCode, String> {
+            val response = client.post("/v1/images/edits") {
+                contentType(ContentType.Application.Json)
+                header("x-api-key", "sk-test")
+                setBody("""{"model":"gpt-test","prompt":"猫","images":[{"image_url":"$url"}]}""")
+            }
+            return response.status to response.bodyAsText()
+        }
+
+        fetcher.responder = { "hello".toByteArray() }
+        val (notImage, body1) = post("https://images.example.com/a.png")
+        assertEquals(HttpStatusCode.BadRequest, notImage)
+        assertTrue(body1.contains("参考图仅支持 PNG、JPEG、WebP"))
+
+        fetcher.responder = { ByteArray(10 * 1024 * 1024 + 1) }
+        val (tooLarge, body2) = post("https://images.example.com/a.png")
+        assertEquals(HttpStatusCode.PayloadTooLarge, tooLarge)
+        assertTrue(body2.contains("单张参考图不得超过 10 MiB"))
     }
 
     @Test

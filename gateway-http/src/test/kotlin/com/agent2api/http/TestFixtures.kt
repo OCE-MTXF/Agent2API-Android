@@ -2,6 +2,7 @@ package com.agent2api.http
 
 import com.agent2api.core.AccountRecord
 import com.agent2api.core.AccountStore
+import com.agent2api.core.GatewayError
 import com.agent2api.core.InMemoryCooldownStore
 import com.agent2api.core.ModelBinding
 import com.agent2api.core.ModelCatalog
@@ -368,6 +369,19 @@ class FakeProvider(
     }
 }
 
+/** 可编排的参考图下载器替身：记录被请求的链接，由 [responder] 决定返回内容或抛错。 */
+class FakeImageFetcher : ImageFetcher {
+    val requested = mutableListOf<String>()
+    var responder: suspend (String) -> ByteArray = {
+        throw GatewayError(502, "未编排参考图下载结果", code = "image_generation_error")
+    }
+
+    override suspend fun fetch(url: String): ByteArray {
+        requested += url
+        return responder(url)
+    }
+}
+
 /** 组装一份最小可用的 [GatewayDeps]。 */
 fun testDeps(
     catalog: ModelCatalog = catalog(),
@@ -378,6 +392,7 @@ fun testDeps(
     stats: StatsRecorder = RecordingStats(),
     cooldowns: InMemoryCooldownStore = InMemoryCooldownStore(),
     nowMs: Long = 1_700_000_000_000,
+    fetcher: ImageFetcher = FakeImageFetcher(),
 ): GatewayDeps = GatewayDeps(
     catalogProvider = object : ModelCatalogProvider {
         override fun current(): ModelCatalog = catalog
@@ -390,4 +405,5 @@ fun testDeps(
     authenticator = DefaultGatewayAuthenticator(StaticApiKeyStore(keys), envKeys = emptySet(), clock = { nowMs }),
     clock = { nowMs },
     requestIdGenerator = { "a2a_test-request" },
+    imageFetcher = fetcher,
 )

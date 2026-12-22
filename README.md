@@ -41,7 +41,7 @@ gradle :app:assembleDebug
 | 计数 | `POST /v1/messages/count_tokens` | 估算 token 数 |
 | OpenAI Embeddings | `POST /v1/embeddings` | 校验规则与桌面版一致，响应体原样透传；Anthropic 协议上游回 501 |
 | Rerank 重排 | `POST /v1/rerank` | 校验规则与桌面版一致（多模态 query/documents、top_n/rank_fields 等），响应体原样透传 |
-| 图片生成 / 编辑 | `POST /v1/images/generations`、`POST /v1/images/edits` | 非流式，校验规则与桌面版一致；需显式传 `model`（Android 暂不做图片模型自动挑选）。编辑支持 multipart（`image`/`image[]` 等字段）与 JSON `images[].image_url`；JSON 只收 `data:image/...;base64` 内联图，外链参考图回 400（桌面版会安全下载回源）。`/v1/images/variations` 仍回 501 |
+| 图片生成 / 编辑 | `POST /v1/images/generations`、`POST /v1/images/edits` | 非流式，校验规则与桌面版一致；需显式传 `model`（Android 暂不做图片模型自动挑选）。编辑支持 multipart（`image`/`image[]` 等字段）与 JSON `images[].image_url`；参考图接受 `data:image/...;base64` 内联图与无凭证的 http(s) 外链——外链由安全下载器回源（仅公网地址、不带账号凭证与 Cookie、最多 4 次跳转、单张 ≤32 MiB、总时限 15 秒），下载或校验失败按桌面版口径回 400，单张仍限 10 MiB。`/v1/images/variations` 仍回 501 |
 | 语音合成 | `POST /v1/audio/speech` | OpenAI 兼容入站（`input`/`voice`/`response_format`/`speed`/`instructions`），上游返回的音频字节与 content-type 原样透传；桌面版无此入口，属 Android 新增能力（手机端离线朗读、听书等场景）。`realtime` 仍回 501 |
 | 语音转写 / 翻译 | `POST /v1/audio/transcriptions`、`POST /v1/audio/translations` | multipart 上传音频（`file` 必填，≤25MB），`model`/`prompt`/`response_format`/`temperature`（转写另有 `language`）校验后转给上游，返回的 json/text/srt/vtt 字节与 content-type 原样透传；桌面版同样无此入口，属 Android 新增能力 |
 | 决策模型 | `POST /v1/decisions`、`POST /v1/systemone` | 与桌面版一致的决策入口：客户端协议由路由决定，账号的「上游协议」可配成 Decisions / System One，两者不一致时自动双向翻译（`input`↔`state`、`questions` 数组↔对象、`answers` 回程翻译）；校验规则逐条对齐源项目，火山方舟的 System One 自动补 `ark-beta-systemone-api` |
