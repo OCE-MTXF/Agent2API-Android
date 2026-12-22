@@ -262,7 +262,15 @@ sealed interface ProviderChunk {
     data class Text(val text: String) : ProviderChunk
     data class Reasoning(val text: String) : ProviderChunk
     data class ToolCallDelta(val index: Int, val id: String?, val name: String?, val argumentsDelta: String?) : ProviderChunk
-    data class Usage(val promptTokens: Int?, val completionTokens: Int?, val totalTokens: Int?) : ProviderChunk
+    data class Usage(
+        val promptTokens: Int?,
+        val completionTokens: Int?,
+        val totalTokens: Int?,
+        /** 缓存读取 tokens；null = 本帧没提，沿用之前的值。 */
+        val cacheReadTokens: Int? = null,
+        /** 缓存写入 tokens；null = 本帧没提，沿用之前的值。 */
+        val cacheCreationTokens: Int? = null,
+    ) : ProviderChunk
     data class Finish(val reason: String?) : ProviderChunk
 }
 
@@ -277,6 +285,10 @@ data class ProviderUsage(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val totalTokens: Int = promptTokens + completionTokens,
+    /** 缓存读取（命中）tokens；对齐桌面 `cache_hit_tokens` 口径。 */
+    val cacheReadTokens: Int = 0,
+    /** 缓存写入 tokens，不计入命中率。 */
+    val cacheCreationTokens: Int = 0,
 )
 
 data class ProviderResponse(

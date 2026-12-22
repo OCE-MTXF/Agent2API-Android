@@ -87,6 +87,10 @@ data class RequestStat(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val totalTokens: Int = 0,
+    /** 缓存读取（命中）tokens；命中率 = cacheReadTokens / promptTokens。 */
+    val cacheReadTokens: Int = 0,
+    /** 缓存写入 tokens，不计入命中率。 */
+    val cacheCreationTokens: Int = 0,
     val durationMs: Long = 0,
     val errorType: String? = null,
     val errorMessage: String? = null,

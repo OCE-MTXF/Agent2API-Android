@@ -11,6 +11,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import com.agent2api.provider.ProviderUsage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,6 +67,36 @@ class GatewayHttpSurfaceTest {
         val body = response.bodyAsText()
         assertTrue(body.contains("chat.completion.chunk"))
         assertTrue(body.contains("[DONE]"))
+    }
+
+    /** 上游缓存读数：客户端 usage 得看得到 cached_tokens，请求统计也记下来供报表算命中率。 */
+    @Test
+    fun chatUsageCarriesCacheReadIntoClientBodyAndRequestStat() = testApplication {
+        val provider = FakeProvider().apply {
+            chatUsage = ProviderUsage(
+                promptTokens = 100,
+                completionTokens = 5,
+                totalTokens = 105,
+                cacheReadTokens = 80,
+                cacheCreationTokens = 20,
+            )
+        }
+        val stats = RecordingStats()
+        application { gatewayModule(testDeps(provider = provider, stats = stats), ServerConfig()) }
+
+        val response = client.post("/v1/chat/completions") {
+            header(HttpHeaders.Authorization, "Bearer sk-test")
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"gpt-test","messages":[{"role":"user","content":"hi"}]}""")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body.contains("\"cached_tokens\":80"))
+        val stat = stats.stats.single()
+        assertEquals(80, stat.cacheReadTokens)
+        assertEquals(20, stat.cacheCreationTokens)
+        assertEquals(100, stat.promptTokens)
     }
 
     @Test

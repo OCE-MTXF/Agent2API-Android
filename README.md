@@ -12,7 +12,7 @@
 
 ## 功能一览
 
-- **仪表盘**：网关起停、OpenAI / Anthropic 兼容地址（一键复制）、今日请求与 token、近 7 天趋势、按模型 / 上游用量、导出 CSV。
+- **仪表盘**：网关起停、OpenAI / Anthropic 兼容地址（一键复制）、今日请求与 token、近 7 天趋势、近 30 天汇总（请求数、成功率、输入 / 输出 / 总 tokens）、近一年请求热力图（53 周 × 7 天，按当日请求数分 4 档）、缓存命中率（口径同桌面：缓存读取 / 输入 tokens，不夹取到 100%）、按模型 / 上游用量、导出 CSV（明细与日汇总均含缓存读取 / 写入 tokens）。服务端 usage 会原样透传上游的 `prompt_tokens_details.cached_tokens`、`input_tokens_details.cached_tokens` / `cache_read_input_tokens` / `cache_creation_input_tokens` 等缓存别名（含 Claude / Responses 上游与插件上游），Requests 统计同时落 `cacheReadTokens` / `cacheCreationTokens`。
 - **账号**：OpenAI 兼容账号（名称 / 上游地址 / 协议 / 附加请求头 / 优先级），以及 WASM 插件账号；支持启用停用、优先级调整、连通性测试、余额额度查询。
 - **插件**：内置官方插件目录与发布包下载，可安装本地 zip / 插件源；提供托管登录、短信登录、交互式登录（含极验 / 阿里云人机验证）与库库客户端 Cookie 库导入等账号接入流程。
 - **模型**：模型绑定（对外模型名可挂在任意提供商上、同名多条候选按优先级故障转移）、**从已启用账号同步模型目录**（保留已有的启用开关与优先级）、默认模型、按模型的近 200 条请求用量。

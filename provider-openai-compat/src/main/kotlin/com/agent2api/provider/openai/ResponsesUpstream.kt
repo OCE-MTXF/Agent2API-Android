@@ -1,6 +1,7 @@
-﻿package com.agent2api.provider.openai
+package com.agent2api.provider.openai
 
 import com.agent2api.core.GatewayJson
+import com.agent2api.core.UsageFields
 import com.agent2api.provider.ProviderChunk
 import com.agent2api.provider.ProviderResponse
 import com.agent2api.provider.ProviderUsage
@@ -179,6 +180,8 @@ object ResponsesUpstream {
             promptTokens = prompt,
             completionTokens = completion,
             totalTokens = obj.field("total_tokens")?.toIntOrNull() ?: (prompt + completion),
+            cacheReadTokens = UsageFields.cacheRead(obj),
+            cacheCreationTokens = UsageFields.cacheCreation(obj),
         )
     }
 
@@ -240,7 +243,7 @@ object ResponsesUpstream {
                     val response = root["response"] as? JsonObject ?: root
                     val chunks = mutableListOf<ProviderChunk>()
                     usageOf(response["usage"])?.let {
-                        chunks += ProviderChunk.Usage(it.promptTokens, it.completionTokens, it.totalTokens)
+                        chunks += it.asChunk()
                     }
                     chunks += ProviderChunk.Finish(
                         if (response.field("status") == "incomplete") "length" else "stop",

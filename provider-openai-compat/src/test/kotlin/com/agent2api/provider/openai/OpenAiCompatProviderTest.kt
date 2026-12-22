@@ -176,6 +176,30 @@ class OpenAiCompatProviderTest {
         assertEquals(3, usage.promptTokens)
         assertEquals(5, usage.completionTokens)
         assertEquals(8, usage.totalTokens)
+        assertEquals(null, usage.cacheReadTokens)
+        assertEquals(null, usage.cacheCreationTokens)
+    }
+
+    @Test
+    fun streamChatCollectsCacheUsageAliases() = runTest {
+        val sse = buildString {
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+            append(
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100," +
+                    "\"completion_tokens\":5,\"total_tokens\":105,\"prompt_tokens_details\":{\"cached_tokens\":0}," +
+                    "\"cache_read_input_tokens\":4800,\"cache_creation_input_tokens\":50}}\n\n",
+            )
+        }
+        val provider = OpenAiCompatProvider(
+            FakeHttp { response(body = sse, headers = mapOf("Content-Type" to "text/event-stream")) },
+        )
+
+        val usage = provider.streamChat(request(stream = true), context()).toList()
+            .filterIsInstance<ProviderChunk.Usage>().single()
+
+        assertEquals(100, usage.promptTokens)
+        assertEquals(4800, usage.cacheReadTokens)
+        assertEquals(50, usage.cacheCreationTokens)
     }
 
     @Test
@@ -236,7 +260,26 @@ class OpenAiCompatProviderTest {
         assertNotNull(parsed.usage)
         assertEquals(10, parsed.usage!!.promptTokens)
         assertEquals(14, parsed.usage!!.totalTokens)
+        assertEquals(0, parsed.usage!!.cacheReadTokens)
+        assertEquals(0, parsed.usage!!.cacheCreationTokens)
         assertEquals("tool_calls", parsed.finishReason)
+    }
+
+    @Test
+    fun chatCompletionParsesCacheUsage() = runTest {
+        val provider = OpenAiCompatProvider(
+            FakeHttp {
+                response(
+                    body = """{"choices":[{"message":{"content":"a"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":4,"total_tokens":24,"prompt_tokens_details":{"cached_tokens":16},"cache_creation_input_tokens":3}}""",
+                    headers = mapOf("Content-Type" to "application/json"),
+                )
+            },
+        )
+
+        val parsed = provider.chatCompletion(request(), context())
+
+        assertEquals(16, parsed.usage!!.cacheReadTokens)
+        assertEquals(3, parsed.usage!!.cacheCreationTokens)
     }
 
     @Test
