@@ -112,6 +112,9 @@ class FakeProvider(
         listOf(ProviderChunk.Text("hi"), ProviderChunk.Finish("stop"))
     }
 
+    /** 流式中途失败：chunks 发完后抛出（模拟上游流中途断开）。 */
+    var streamFailure: Throwable? = null
+
     var refreshedCredentials: ProviderCredentials? = null
 
     /** 是否声明支持嵌入；关掉后网关应回 501。 */
@@ -334,7 +337,10 @@ class FakeProvider(
     override suspend fun streamChat(req: ChatRequest, ctx: ProviderContext): Flow<ProviderChunk> {
         record(ctx, req, stream = true)
         throwIfScheduled(ctx)
-        return flow { chunks(ctx).forEach { emit(it) } }
+        return flow {
+            chunks(ctx).forEach { emit(it) }
+            streamFailure?.let { throw it }
+        }
     }
 
     override suspend fun chatCompletion(req: ChatRequest, ctx: ProviderContext): ProviderResponse {
