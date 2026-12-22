@@ -1,6 +1,7 @@
 package com.agent2api.provider.openai
 
 import com.agent2api.core.GatewayJson
+import com.agent2api.core.UsageFields
 import com.agent2api.provider.ProviderChunk
 import com.agent2api.provider.ProviderResponse
 import com.agent2api.provider.ProviderUsage
@@ -94,6 +95,8 @@ object AnthropicUpstream {
                 promptTokens = input ?: 0,
                 completionTokens = output ?: 0,
                 totalTokens = (input ?: 0) + (output ?: 0),
+                cacheReadTokens = UsageFields.cacheRead(u),
+                cacheCreationTokens = UsageFields.cacheCreation(u),
             )
         }
         return ProviderResponse(
@@ -133,8 +136,16 @@ object AnthropicUpstream {
     class StreamDecoder {
         private var inputTokens: Int = 0
         private var outputTokens: Int = 0
+        private var cacheReadTokens: Int = 0
+        private var cacheCreationTokens: Int = 0
         private var finished = false
         private var stopReason: String? = null
+
+        private fun absorbCache(usage: JsonObject?) {
+            if (usage == null) return
+            UsageFields.cacheRead(usage).takeIf { it > 0 }?.let { cacheReadTokens = it }
+            UsageFields.cacheCreation(usage).takeIf { it > 0 }?.let { cacheCreationTokens = it }
+        }
 
         fun decode(event: String?, data: String): List<ProviderChunk> {
             val root = runCatching { GatewayJson.parseToJsonElement(data) as? JsonObject }.getOrNull()
@@ -144,6 +155,7 @@ object AnthropicUpstream {
                 "message_start" -> {
                     val usage = ((root["message"] as? JsonObject)?.get("usage") as? JsonObject)
                     inputTokens = usage?.get("input_tokens")?.jsonInt() ?: inputTokens
+                    absorbCache(usage)
                     emptyList()
                 }
                 "content_block_start" -> {
@@ -180,6 +192,7 @@ object AnthropicUpstream {
                 "message_delta" -> {
                     val usage = root["usage"] as? JsonObject
                     usage?.get("output_tokens")?.jsonInt()?.let { outputTokens = it }
+                    absorbCache(usage)
                     (root["delta"] as? JsonObject)?.field("stop_reason")?.let { stopReason = it }
                     emptyList()
                 }
@@ -190,6 +203,8 @@ object AnthropicUpstream {
                             promptTokens = inputTokens,
                             completionTokens = outputTokens,
                             totalTokens = inputTokens + outputTokens,
+                            cacheReadTokens = cacheReadTokens.takeIf { it > 0 },
+                            cacheCreationTokens = cacheCreationTokens.takeIf { it > 0 },
                         ),
                         ProviderChunk.Finish(finishReason(stopReason) ?: "stop"),
                     )
@@ -205,7 +220,13 @@ object AnthropicUpstream {
         } else {
             finished = true
             listOf(
-                ProviderChunk.Usage(inputTokens, outputTokens, inputTokens + outputTokens),
+                ProviderChunk.Usage(
+                    inputTokens,
+                    outputTokens,
+                    inputTokens + outputTokens,
+                    cacheReadTokens = cacheReadTokens.takeIf { it > 0 },
+                    cacheCreationTokens = cacheCreationTokens.takeIf { it > 0 },
+                ),
                 ProviderChunk.Finish("stop"),
             )
         }

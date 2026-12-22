@@ -445,6 +445,8 @@ class OllamaEndpoints(private val deps: GatewayDeps, private val config: ServerC
                     promptTokens = usage?.promptTokens ?: 0,
                     completionTokens = usage?.completionTokens ?: 0,
                     totalTokens = usage?.totalTokens ?: 0,
+                    cacheReadTokens = usage?.cacheReadTokens ?: 0,
+                    cacheCreationTokens = usage?.cacheCreationTokens ?: 0,
                     durationMs = (deps.clock() - startedAt).coerceAtLeast(0),
                     errorType = error?.errorType,
                     errorMessage = error?.message,

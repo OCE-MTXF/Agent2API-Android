@@ -3,6 +3,7 @@ package com.agent2api.provider.openai
 import com.agent2api.core.GatewayJson
 import com.agent2api.core.DecisionProtocolCodec
 import com.agent2api.core.SseFrame
+import com.agent2api.core.UsageFields
 import com.agent2api.core.arr
 import com.agent2api.core.collectText
 import com.agent2api.core.collectBytes
@@ -170,7 +171,7 @@ class OpenAiCompatProvider(
                 parsed.toolCalls.forEachIndexed { index, call ->
                     emit(ProviderChunk.ToolCallDelta(index, call.id, call.name, call.arguments))
                 }
-                parsed.usage?.let { emit(ProviderChunk.Usage(it.promptTokens, it.completionTokens, it.totalTokens)) }
+                parsed.usage?.let { emit(it.asChunk()) }
                 emit(ProviderChunk.Finish(parsed.finishReason ?: "stop"))
                 return@flow
             }
@@ -193,7 +194,7 @@ class OpenAiCompatProvider(
                 parsed.toolCalls.forEach { call ->
                     emit(ProviderChunk.ToolCallDelta(call.index, call.id, call.name, call.arguments))
                 }
-                parsed.usage?.let { emit(ProviderChunk.Usage(it.promptTokens, it.completionTokens, it.totalTokens)) }
+                parsed.usage?.let { emit(it.asChunk()) }
                 emit(ProviderChunk.Finish(parsed.finishReason ?: "stop"))
                 return@flow
             }
@@ -216,7 +217,7 @@ class OpenAiCompatProvider(
             parsed.toolCalls.forEachIndexed { index, call ->
                 emit(ProviderChunk.ToolCallDelta(index, call.id, call.name, call.arguments))
             }
-            parsed.usage?.let { emit(ProviderChunk.Usage(it.promptTokens, it.completionTokens, it.totalTokens)) }
+            parsed.usage?.let { emit(it.asChunk()) }
             emit(ProviderChunk.Finish(parsed.finishReason ?: if (parsed.toolCalls.isNotEmpty()) "tool_calls" else "stop"))
             return@flow
         }
@@ -683,6 +684,8 @@ class OpenAiCompatProvider(
                     promptTokens = usageObj.int("prompt_tokens"),
                     completionTokens = usageObj.int("completion_tokens"),
                     totalTokens = usageObj.int("total_tokens"),
+                    cacheReadTokens = UsageFields.cacheRead(usageObj).takeIf { it > 0 },
+                    cacheCreationTokens = UsageFields.cacheCreation(usageObj).takeIf { it > 0 },
                 )
             )
         }
@@ -719,6 +722,8 @@ class OpenAiCompatProvider(
                 promptTokens = it.int("prompt_tokens") ?: 0,
                 completionTokens = it.int("completion_tokens") ?: 0,
                 totalTokens = it.int("total_tokens") ?: ((it.int("prompt_tokens") ?: 0) + (it.int("completion_tokens") ?: 0)),
+                cacheReadTokens = UsageFields.cacheRead(it),
+                cacheCreationTokens = UsageFields.cacheCreation(it),
             )
         }
         return ProviderResponse(

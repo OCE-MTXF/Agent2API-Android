@@ -179,6 +179,8 @@ class GatewayStorage(
                 promptTokens = stat.promptTokens,
                 completionTokens = stat.completionTokens,
                 totalTokens = stat.totalTokens,
+                cacheReadTokens = stat.cacheReadTokens,
+                cacheCreationTokens = stat.cacheCreationTokens,
                 durationMs = stat.durationMs,
                 errorType = stat.errorType,
                 errorMessage = stat.errorMessage,
@@ -197,6 +199,8 @@ class GatewayStorage(
                 promptTokens = (existing?.promptTokens ?: 0) + stat.promptTokens,
                 completionTokens = (existing?.completionTokens ?: 0) + stat.completionTokens,
                 totalTokens = (existing?.totalTokens ?: 0) + stat.totalTokens,
+                cacheReadTokens = (existing?.cacheReadTokens ?: 0) + stat.cacheReadTokens,
+                cacheCreationTokens = (existing?.cacheCreationTokens ?: 0) + stat.cacheCreationTokens,
             ),
         )
     }

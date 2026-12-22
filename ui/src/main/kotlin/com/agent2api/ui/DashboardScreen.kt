@@ -53,6 +53,8 @@ fun DashboardScreen() {
     var today by remember { mutableStateOf<RequestDailyEntity?>(null) }
     var recent by remember { mutableStateOf<List<RequestLogEntity>>(emptyList()) }
     var days by remember { mutableStateOf<List<RequestDailyEntity>>(emptyList()) }
+    var month by remember { mutableStateOf<List<RequestDailyEntity>>(emptyList()) }
+    var year by remember { mutableStateOf<List<RequestDailyEntity>>(emptyList()) }
     var modelRows by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
     var providerRows by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
     var accountRows by remember { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
@@ -63,6 +65,8 @@ fun DashboardScreen() {
     LaunchedEffect(version, status.running) {
         today = storage.dailyStats(1).firstOrNull()
         days = storage.dailyStats(7).sortedBy { it.day }
+        month = storage.dailyStats(30)
+        year = storage.dailyStats(365)
         recent = storage.recentLogs(10)
         val logs = storage.recentLogs(200).filter { it.success && it.totalTokens > 0 }
         modelRows = logs.groupBy { it.model }
@@ -126,6 +130,8 @@ fun DashboardScreen() {
             KeyValueRow("成功", (today?.success ?: 0).toString())
             KeyValueRow("输入 tokens", (today?.promptTokens ?: 0).toString())
             KeyValueRow("输出 tokens", (today?.completionTokens ?: 0).toString())
+            KeyValueRow("缓存命中 tokens", (today?.cacheReadTokens ?: 0).toString())
+            KeyValueRow("缓存命中率", cacheHitRate(today?.cacheReadTokens ?: 0, today?.promptTokens ?: 0))
         }
 
         if (days.isNotEmpty()) {
@@ -156,6 +162,27 @@ fun DashboardScreen() {
                         }
                     }
                 }
+            }
+        }
+
+        if (month.isNotEmpty()) {
+            val requests = month.sumOf { it.requests }
+            val cacheRead = month.sumOf { it.cacheReadTokens }
+            val prompt = month.sumOf { it.promptTokens }
+            SectionCard(title = "近 30 天汇总", subtitle = "口径同桌面：命中率 = 缓存读取 / 输入 tokens") {
+                KeyValueRow("请求数", requests.toString())
+                KeyValueRow("成功率", if (requests > 0) "%.1f%%".format(Locale.US, month.sumOf { it.success } * 100.0 / requests) else "—")
+                KeyValueRow("输入 tokens", prompt.toString())
+                KeyValueRow("输出 tokens", month.sumOf { it.completionTokens }.toString())
+                KeyValueRow("总 tokens", month.sumOf { it.totalTokens }.toString())
+                KeyValueRow("缓存命中 tokens", cacheRead.toString())
+                KeyValueRow("缓存命中率", cacheHitRate(cacheRead, prompt))
+            }
+        }
+
+        if (year.isNotEmpty()) {
+            SectionCard(title = "近一年请求热力图", subtitle = "每格一天，按当日请求数分成 4 档") {
+                RequestHeatmap(year)
             }
         }
 
@@ -236,7 +263,7 @@ suspend fun exportReports(context: Context, storage: GatewayStorage): String {
     val logs = storage.recentLogs(1000)
     val days = storage.dailyStats(30)
     file.bufferedWriter().use { writer ->
-        writer.appendLine("时间,协议,模型,上游,账号,流式,成功,状态,输入tokens,输出tokens,总tokens,耗时ms,错误")
+        writer.appendLine("时间,协议,模型,上游,账号,流式,成功,状态,输入tokens,输出tokens,总tokens,缓存读取tokens,缓存写入tokens,耗时ms,错误")
         logs.forEach { log ->
             writer.appendLine(
                 listOf(
@@ -251,16 +278,21 @@ suspend fun exportReports(context: Context, storage: GatewayStorage): String {
                     log.promptTokens.toString(),
                     log.completionTokens.toString(),
                     log.totalTokens.toString(),
+                    log.cacheReadTokens.toString(),
+                    log.cacheCreationTokens.toString(),
                     log.durationMs.toString(),
                     csvCell(log.errorMessage ?: ""),
                 ).joinToString(","),
             )
         }
         writer.appendLine()
-        writer.appendLine("汇总日期,请求数,成功,输入tokens,输出tokens,总tokens")
+        writer.appendLine("汇总日期,请求数,成功,输入tokens,输出tokens,总tokens,缓存读取tokens,缓存写入tokens")
         days.forEach { day ->
             writer.appendLine(
-                listOf(day.day, day.requests, day.success, day.promptTokens, day.completionTokens, day.totalTokens)
+                listOf(
+                    day.day, day.requests, day.success, day.promptTokens, day.completionTokens, day.totalTokens,
+                    day.cacheReadTokens, day.cacheCreationTokens,
+                )
                     .joinToString(","),
             )
         }

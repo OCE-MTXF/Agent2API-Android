@@ -113,6 +113,9 @@ class FakeProvider(
         listOf(ProviderChunk.Text("hi"), ProviderChunk.Finish("stop"))
     }
 
+    /** 非流式 `chatCompletion` 返回的 usage（默认不含缓存读数）。 */
+    var chatUsage: ProviderUsage = ProviderUsage(promptTokens = 3, completionTokens = 5, totalTokens = 8)
+
     /** 流式中途失败：chunks 发完后抛出（模拟上游流中途断开）。 */
     var streamFailure: Throwable? = null
 
@@ -350,7 +353,7 @@ class FakeProvider(
         return ProviderResponse(
             content = content,
             finishReason = "stop",
-            usage = ProviderUsage(promptTokens = 3, completionTokens = 5, totalTokens = 8),
+            usage = chatUsage,
         )
     }
 
