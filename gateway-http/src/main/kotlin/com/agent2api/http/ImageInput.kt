@@ -135,14 +135,16 @@ internal object ImageInput {
         if (bytes.size < 30) return null
         return when (ascii(bytes, 12, 4)) {
             "VP8 " -> {
-                val data = 20 + 8
+                // 20 起是帧头：3 字节帧标签 + 3 字节起始码 9D 01 2A，随后是 16 位宽 / 高。
+                val data = 20
                 if (bytes.size < data + 10) return null
                 val width = ((bytes[data + 7].toInt() and 0xff) shl 8 or (bytes[data + 6].toInt() and 0xff)) and 0x3fff
                 val height = ((bytes[data + 9].toInt() and 0xff) shl 8 or (bytes[data + 8].toInt() and 0xff)) and 0x3fff
                 if (width > 0 && height > 0) width to height else null
             }
             "VP8L" -> {
-                val data = 20 + 8
+                // 20 起是 VP8L 数据：签名 0x2F 之后紧跟 4 字节位域（宽 14 位、高 14 位，均减 1 存储）。
+                val data = 20
                 if (bytes.size < data + 5) return null
                 val bits = (bytes[data + 1].toInt() and 0xff) or
                     ((bytes[data + 2].toInt() and 0xff) shl 8) or
@@ -153,7 +155,8 @@ internal object ImageInput {
                 if (width > 0 && height > 0) width to height else null
             }
             "VP8X" -> {
-                val data = 20 + 8
+                // 20 起是 VP8X 扩展头：1 字节标志 + 3 字节保留 + 24 位宽减一 + 24 位高减一。
+                val data = 20
                 if (bytes.size < data + 10) return null
                 val width = 1 + (bytes[data + 4].toInt() and 0xff) + ((bytes[data + 5].toInt() and 0xff) shl 8) +
                     ((bytes[data + 6].toInt() and 0xff) shl 16)

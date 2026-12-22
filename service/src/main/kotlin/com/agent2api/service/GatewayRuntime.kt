@@ -135,6 +135,7 @@ object GatewayRuntime {
             stats = storage,
             cooldowns = InMemoryCooldownStore(),
             authenticator = DefaultGatewayAuthenticator(storage, envKeys = envKeys),
+            imageTranscoder = AndroidImageTranscoder(),
         )
 
         val created = GatewayServer(deps, config)

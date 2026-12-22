@@ -83,6 +83,8 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/v1/rerank") { rerank.create(call) }
         post("/v1/images/generations") { imageGeneration.create(call) }
         post("/v1/images/edits") { imageEdit.edit(call) }
+        // 内联生成图片的短期下载链接：能力令牌免鉴权（源 `api/image_assets.rs`）。
+        get("/v1/images/files/{id}") { call.respondStoredImage(call.parameters["id"].orEmpty()) }
         post("/v1/audio/speech") { audio.speech(call) }
         post("/v1/audio/transcriptions") { audio.transcriptions(call) }
         post("/v1/audio/translations") { audio.translations(call) }

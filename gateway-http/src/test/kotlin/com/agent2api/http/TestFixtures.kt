@@ -176,7 +176,7 @@ class FakeProvider(
         putJsonArray("data") {
             add(
                 buildJsonObject {
-                    put("b64_json", "iVBORw0KGgo=")
+                    put("b64_json", TINY_PNG_BASE64)
                 },
             )
         }
@@ -261,7 +261,7 @@ class FakeProvider(
         putJsonArray("data") {
             add(
                 buildJsonObject {
-                    put("b64_json", "iVBORw0KGgo=")
+                    put("b64_json", TINY_PNG_BASE64)
                 },
             )
         }
@@ -382,6 +382,14 @@ class FakeImageFetcher : ImageFetcher {
     }
 }
 
+/** 合法的 1×1 PNG（Pillow 生成）base64：图片输出归一会校验魔数与 IHDR 尺寸。 */
+const val TINY_PNG_BASE64: String =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+/** 合法的 1×1 WEBP（Pillow 生成）base64。 */
+const val TINY_WEBP_BASE64: String =
+    "UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoBAAEAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA="
+
 /** 组装一份最小可用的 [GatewayDeps]。 */
 fun testDeps(
     catalog: ModelCatalog = catalog(),
@@ -393,6 +401,7 @@ fun testDeps(
     cooldowns: InMemoryCooldownStore = InMemoryCooldownStore(),
     nowMs: Long = 1_700_000_000_000,
     fetcher: ImageFetcher = FakeImageFetcher(),
+    transcoder: ImageTranscoder? = null,
 ): GatewayDeps = GatewayDeps(
     catalogProvider = object : ModelCatalogProvider {
         override fun current(): ModelCatalog = catalog
@@ -406,4 +415,5 @@ fun testDeps(
     clock = { nowMs },
     requestIdGenerator = { "a2a_test-request" },
     imageFetcher = fetcher,
+    imageTranscoder = transcoder,
 )
