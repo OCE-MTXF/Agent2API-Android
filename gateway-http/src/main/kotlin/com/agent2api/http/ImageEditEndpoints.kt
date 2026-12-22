@@ -12,6 +12,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -28,8 +30,10 @@ import kotlinx.serialization.json.Json
  *   其余字段按表单文本解析（数字字段仍按 JSON 数字解析）；
  * - `application/json`：`images[].image_url`，只接受 `data:image/...;base64` 内联图。
  *
- * 与桌面版的已知差异：外链参考图（http/https）不做安全下载回源，直接 400 提示改用 data URL；
- * 缺省 `model` 不自动挑模型（Android 模型绑定暂无能力标记），要求显式传 `model`。
+ * - 外链参考图（无凭证的 http/https）由 [SafeImageDownloader] 安全下载回源后再归一成 data URL；
+ * - 缺省 `model` 不自动挑模型（Android 模型绑定暂无能力标记），要求显式传 `model`。
+ *
+ * 与桌面版的差异：`file_id` 引用、`mask`/`input_fidelity` 与部分桌面专属字段不支持。
  */
 class ImageEditEndpoints(private val deps: GatewayDeps, private val config: ServerConfig) {
 
@@ -48,7 +52,11 @@ class ImageEditEndpoints(private val deps: GatewayDeps, private val config: Serv
             requestId = call.resolveRequestId(deps)
             call.response.header(ServerConfig.REQUEST_ID_HEADER, requestId)
 
-            val payload = validate(parseRequest(call))
+            val payload = try {
+                withTimeout(REFERENCE_READ_TIMEOUT_MILLIS) { validate(parseRequest(call)) }
+            } catch (_: TimeoutCancellationException) {
+                throw GatewayError.badRequest("参考图读取超时，尚未发起图片编辑请求")
+            }
             val resolved = deps.catalogProvider.current().resolve(payload.str("model"))
             checkModelScope(resolved.model, authContext.scopeModels)?.let { throw it }
             model = resolved.model
@@ -140,7 +148,7 @@ class ImageEditEndpoints(private val deps: GatewayDeps, private val config: Serv
 
     // ───────────────────────── 请求校验（对齐源 images.rs::validate_parameters） ─────────────────────────
 
-    internal fun validate(payload: JsonObject): JsonObject {
+    internal suspend fun validate(payload: JsonObject): JsonObject {
         val prompt = (payload["prompt"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?.takeIf { it.trim().isNotEmpty() }
             ?: throw GatewayError.badRequest("prompt 必须是非空字符串")
@@ -172,7 +180,7 @@ class ImageEditEndpoints(private val deps: GatewayDeps, private val config: Serv
             val url = (item["image_url"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 ?.takeIf { it.isNotBlank() }
                 ?: throw GatewayError.badRequest("参考图缺少 image_url")
-            val canonical = ImageInput.normalize(url)
+            val canonical = ImageInput.normalize(url, deps.imageFetcher)
             inlineTotal += canonical.length
             if (inlineTotal > ImageInput.MAX_INLINE_BYTES) {
                 throw GatewayError(413, "参考图内联数据总大小不得超过 14 MiB")
@@ -237,6 +245,10 @@ class ImageEditEndpoints(private val deps: GatewayDeps, private val config: Serv
         if (result["response_format"] == null || result["response_format"] is JsonNull) {
             result = result.copyWith("response_format", JsonPrimitive("b64_json"))
         }
+        val serializedBytes = result.toString().toByteArray(Charsets.UTF_8).size
+        if (serializedBytes > ImageInput.MAX_INLINE_BYTES) {
+            throw GatewayError(413, "图片编辑内联请求总大小不得超过 14 MiB")
+        }
         return result
     }
 
@@ -295,6 +307,9 @@ class ImageEditEndpoints(private val deps: GatewayDeps, private val config: Serv
 
     companion object {
         const val MAX_PROMPT_CHARS = 32_000
+
+        /** 参考图准备（含外链下载回源）的总时限，超时尚未向上游发起图片编辑请求。 */
+        const val REFERENCE_READ_TIMEOUT_MILLIS = 15_000L
 
         private val IMAGE_FIELDS = setOf("image", "image[]", "images", "images[]")
         private val NUMERIC_FIELDS = setOf("n", "output_compression", "partial_images", "stream")
