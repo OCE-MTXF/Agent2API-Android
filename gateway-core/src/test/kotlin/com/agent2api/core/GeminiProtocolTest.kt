@@ -60,7 +60,7 @@ class GeminiProtocolTest {
         val methods = view["supportedGenerationMethods"]!!.jsonArray.map { it.jsonPrimitive.content }
         assertTrue(methods.contains("generateContent"))
         assertTrue(methods.contains("countTokens"))
-        assertTrue(!methods.contains("streamGenerateContent"))
+        assertTrue(methods.contains("streamGenerateContent"))
         assertEquals(1048576, view["inputTokenLimit"]!!.jsonPrimitive.int)
         assertEquals(65536, view["outputTokenLimit"]!!.jsonPrimitive.int)
     }

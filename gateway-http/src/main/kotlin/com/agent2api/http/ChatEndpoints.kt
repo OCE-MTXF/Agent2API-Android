@@ -4,16 +4,19 @@ import com.agent2api.core.ClientProtocol
 import com.agent2api.core.ClaudeDesktopModels
 import com.agent2api.core.GatewayError
 import com.agent2api.core.GeminiProtocol
+import com.agent2api.core.GeminiStreamEncoder
 import com.agent2api.core.NonStreamResponses
 import com.agent2api.core.ProtocolTranslator
 import com.agent2api.core.RequestStat
 import com.agent2api.core.checkModelScope
 import com.agent2api.core.bool
+import com.agent2api.core.copyWith
 import com.agent2api.core.encoderFor
 import com.agent2api.core.mergeUsage
 import com.agent2api.core.str
 import com.agent2api.provider.ProviderChunk
 import com.agent2api.provider.ProviderUsage
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
@@ -165,7 +168,7 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
      * `POST /v1beta/models/{model}:generateContent`：Gemini 原生入站。
      *
      * 请求体翻译见 [GeminiProtocol.chatFromGemini]，非流式结果再编码成 Gemini `GenerateContentResponse`。
-     * `streamGenerateContent` 与 Gemini 上游的 `stream` 语义（`alt=sse` / JSON 数组）暂未实现，入口回 501。
+     * 流式入口见 [geminiStream]。
      */
     suspend fun geminiGenerate(call: ApplicationCall, rawModel: String) {
         call.applyCors()
@@ -216,6 +219,75 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
         } catch (unexpected: Exception) {
             val error = GatewayError(500, "网关内部错误：${unexpected.message ?: unexpected.javaClass.simpleName}")
             record(requestId, startedAt, ClientProtocol.CHAT, model, false, tracker, false, 500, null, error, authRecord)
+            call.respondGeminiError(error)
+        }
+    }
+
+    /**
+     * `POST /v1beta/models/{model}:streamGenerateContent`：Gemini 原生流式入口。
+     *
+     * 上游始终按 `stream: true` 请求；[sse]（`?alt=sse`）时输出 `text/event-stream`（每帧
+     * `data: <json>\n\n`），否则输出 JSON 数组流（`[\n{...},\n{...}\n]\n`，源 `gemini::json_array_stream`）。
+     */
+    suspend fun geminiStream(call: ApplicationCall, rawModel: String, sse: Boolean) {
+        call.applyCors()
+        val startedAt = deps.clock()
+        val tracker = AttemptTracker()
+        var requestId = ""
+        var model = ""
+        var authRecord: AuthContext? = null
+
+        try {
+            val auth = call.authenticateGemini(deps).also { authRecord = it }
+            requestId = call.resolveRequestId(deps)
+            call.response.header(ServerConfig.REQUEST_ID_HEADER, requestId)
+
+            val inbound = parseJsonBody(call.receiveBodyText(config.maxBodyBytes)) as? JsonObject
+                ?: throw GatewayError.badRequest("请求体必须是 JSON 对象")
+            val body = try {
+                GeminiProtocol.chatFromGemini(inbound, rawModel)
+            } catch (invalid: IllegalArgumentException) {
+                throw GatewayError.badRequest(invalid.message ?: "请求体不合法")
+            }
+            val resolved = deps.catalogProvider.current().resolve(body.str("model"))
+            ProtocolTranslator.checkModelLength(resolved.model)
+            checkModelScope(resolved.model, auth.scopeModels)?.let { throw it }
+            model = resolved.model
+
+            val outcome = pipeline.forward(
+                request = com.agent2api.provider.ChatRequest(
+                    payload = body.copyWith("stream", JsonPrimitive(true)),
+                    model = resolved.model,
+                    stream = true,
+                ),
+                resolved = resolved,
+                requestId = requestId,
+                nowMs = startedAt,
+                tracker = tracker,
+            )
+
+            when (outcome) {
+                is ChatOutcome.Stream -> call.respondGeminiStream(
+                    outcome = outcome,
+                    responseId = "resp_${requestId.removePrefix("a2a_")}",
+                    sse = sse,
+                    requestId = requestId,
+                    startedAt = startedAt,
+                    tracker = tracker,
+                    model = model,
+                    auth = auth,
+                )
+                is ChatOutcome.NonStream -> throw GatewayError(500, "Gemini 流式入口收到非流式结果")
+            }
+        } catch (error: GatewayError) {
+            record(requestId, startedAt, ClientProtocol.CHAT, model, true, tracker, false, error.safeStatus, null, error, authRecord)
+            call.respondGeminiError(error)
+        } catch (cancelled: CancellationException) {
+            record(requestId, startedAt, ClientProtocol.CHAT, model, true, tracker, false, 499, null, null, authRecord)
+            throw cancelled
+        } catch (unexpected: Exception) {
+            val error = GatewayError(500, "网关内部错误：${unexpected.message ?: unexpected.javaClass.simpleName}")
+            record(requestId, startedAt, ClientProtocol.CHAT, model, true, tracker, false, 500, null, error, authRecord)
             call.respondGeminiError(error)
         }
     }
@@ -303,6 +375,66 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
                     auth = auth,
                 )
             }
+        }
+    }
+
+    /**
+     * Gemini 流式写出：用 [GeminiStreamEncoder] 把 chunk 流编码成 Gemini 帧，再按 [sse] 写 SSE 或 JSON 数组。
+     * 流中途失败时帧流内补一帧 Gemini 错误信封并记失败日志（HTTP 状态码此时已经是 200）。
+     */
+    private suspend fun ApplicationCall.respondGeminiStream(
+        outcome: ChatOutcome.Stream,
+        responseId: String,
+        sse: Boolean,
+        requestId: String,
+        startedAt: Long,
+        tracker: AttemptTracker,
+        model: String,
+        auth: AuthContext,
+    ) {
+        val encoder = GeminiStreamEncoder(outcome.model, responseId)
+        var failure: GatewayError? = null
+        var usage: ProviderUsage? = null
+        val frames = flow {
+            encoder.start().forEach { emit(it) }
+            var finishReason: String? = null
+            try {
+                outcome.chunks.collect { chunk ->
+                    when (chunk) {
+                        is ProviderChunk.Usage -> usage = mergeUsage(usage, chunk)
+                        is ProviderChunk.Finish -> finishReason = chunk.reason
+                        else -> Unit
+                    }
+                    encoder.onChunk(chunk).forEach { emit(it) }
+                }
+                encoder.onCompleted(usage, finishReason).forEach { emit(it) }
+            } catch (interrupted: Throwable) {
+                if (interrupted is CancellationException) throw interrupted
+                failure = GatewayError(
+                    500,
+                    "上游流式传输中断：${interrupted.message ?: interrupted.javaClass.simpleName}",
+                )
+                encoder.onError(failure!!).forEach { emit(it) }
+            }
+        }
+        response.header(HttpHeaders.CacheControl, "no-cache")
+        try {
+            if (sse) {
+                response.header(HttpHeaders.Connection, "keep-alive")
+                respondBytesWriter(contentType = SSE_CONTENT_TYPE) { writeSse(frames, keepaliveMillis = 0L) }
+            } else {
+                respondBytesWriter(contentType = ContentType.Application.Json) { writeJsonArray(frames) }
+            }
+        } finally {
+            val error = failure
+            record(
+                requestId, startedAt, ClientProtocol.CHAT, model, true, tracker,
+                success = error == null,
+                status = if (error == null) 200 else 500,
+                usage = usage,
+                error = error,
+                auth = auth,
+            )
         }
     }
 

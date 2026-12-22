@@ -19,7 +19,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * 与桌面版 `core/protocol/gemini` 子模块对齐的**子集**：文本、思考内容、`inlineData` 图片、
  * `functionCall`/`functionResponse` 工具往返、`systemInstruction`、`tools.functionDeclarations`、
  * `toolConfig` 与常用 `generationConfig`。暂不支持的：`fileData` 远程文件下载、Google 服务端原生工具
- * （`googleSearch` 等）、思考签名透传、`streamGenerateContent`（入口直接回 501）。
+ * （`googleSearch` 等）、思考签名透传。流式入口 `streamGenerateContent` 的帧编码见
+ * [GeminiStreamEncoder]。
  */
 object GeminiProtocol {
 
@@ -64,6 +65,7 @@ object GeminiProtocol {
             put("outputTokenLimit", JsonPrimitive(output))
             put("supportedGenerationMethods", buildJsonArray {
                 add(JsonPrimitive("generateContent"))
+                add(JsonPrimitive("streamGenerateContent"))
                 add(JsonPrimitive("countTokens"))
             })
         }
@@ -389,13 +391,15 @@ object GeminiProtocol {
     private fun parseArgs(raw: String): JsonElement =
         if (raw.isBlank()) JsonObject(emptyMap()) else runCatching { Json.parseToJsonElement(raw) }.getOrNull() ?: JsonPrimitive(raw)
 
-    private fun finishReason(raw: String?): String = when (raw?.trim()?.lowercase()) {
+    /** 已完成归一化的 finish_reason → Gemini `finishReason`（源 `finish_reason_from_chat`）。 */
+    fun finishReason(raw: String?): String = when (raw?.trim()?.lowercase()) {
         "length" -> "MAX_TOKENS"
         "content_filter" -> "SAFETY"
         else -> "STOP"
     }
 
-    private fun usageMetadata(usage: ProviderUsage?): JsonObject = buildJsonObject {
+    /** 内部 usage → Gemini `usageMetadata`（源 `usage_to_gemini`）。 */
+    fun usageMetadata(usage: ProviderUsage?): JsonObject = buildJsonObject {
         val prompt = usage?.promptTokens ?: 0
         val completion = usage?.completionTokens ?: 0
         put("promptTokenCount", JsonPrimitive(prompt))

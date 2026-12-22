@@ -15,7 +15,8 @@ import kotlinx.serialization.json.put
  *
  * 覆盖面：`GET /v1beta/models`、`GET /v1beta/models/{model}`、`POST /v1beta/models/{spec}`
  * 的 `:generateContent` / `:streamGenerateContent` / `:countTokens` 分派。所有错误统一
- * Gemini 错误信封；`streamGenerateContent` 与未知动作分别回 501 / 404 信封。
+ * Gemini 错误信封；未知动作回 404 信封。`streamGenerateContent` 默认输出 JSON 数组流，
+ * 带 `?alt=sse` 时输出 SSE。
  */
 class GeminiEndpoints(private val deps: GatewayDeps, private val chats: ChatEndpoints) {
 
@@ -66,10 +67,8 @@ class GeminiEndpoints(private val deps: GatewayDeps, private val chats: ChatEndp
             "generateContent" -> chats.geminiGenerate(call, model)
             "countTokens" -> chats.geminiCountTokens(call, model)
             "streamGenerateContent" -> {
-                call.applyCors()
-                call.respondGeminiError(
-                    GatewayError(501, "Gemini 流式入口（streamGenerateContent）尚未在 Android 版实现", code = "not_implemented"),
-                )
+                val sse = call.request.queryParameters["alt"]?.equals("sse", ignoreCase = true) == true
+                chats.geminiStream(call, model, sse)
             }
             else -> {
                 call.applyCors()

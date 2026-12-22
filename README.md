@@ -47,7 +47,7 @@ gradle :app:assembleDebug
 | 决策模型 | `POST /v1/decisions`、`POST /v1/systemone` | 与桌面版一致的决策入口：客户端协议由路由决定，账号的「上游协议」可配成 Decisions / System One，两者不一致时自动双向翻译（`input`↔`state`、`questions` 数组↔对象、`answers` 回程翻译）；校验规则逐条对齐源项目，火山方舟的 System One 自动补 `ark-beta-systemone-api` |
 | 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
 | Claude Desktop 3P | `GET /claude-desktop/v1/models`、`POST /claude-desktop/v1/messages` | 供 Claude Desktop 的 3P 自定义上游使用：模型列表里的非 Claude 模型会编码成 `claude-fable-a2a-<hex>x` 路由 ID，对话入口再解码还原；请求里的 `[1m]` 后缀会被剥掉，未知的编码 ID 直接 404 |
-| Google Gemini | `GET /v1beta/models`、`GET /v1beta/models/{model}`、`POST /v1beta/models/{model}:generateContent`、`POST /v1beta/models/{model}:countTokens` | Gemini 原生入口：`contents`/`systemInstruction`/`functionCall`/`inlineData` 与 OpenAI 口径互转，错误统一 `{error:{code,message,status}}` 信封；Key 支持 `?key=` 或 `x-goog-api-key`（不区分大小写）；`streamGenerateContent` 仍回 501 |
+| Google Gemini | `GET /v1beta/models`、`GET /v1beta/models/{model}`、`POST /v1beta/models/{model}:generateContent`、`POST /v1beta/models/{model}:streamGenerateContent`、`POST /v1beta/models/{model}:countTokens` | Gemini 原生入口：`contents`/`systemInstruction`/`functionCall`/`inlineData` 与 OpenAI 口径互转，错误统一 `{error:{code,message,status}}` 信封；Key 支持 `?key=` 或 `x-goog-api-key`（不区分大小写）；流式入口默认输出 JSON 数组流，带 `?alt=sse` 时输出 SSE（每帧 `data: <json>`，无 `event:` 行） |
 | 健康检查 | `GET /healthz` | 免鉴权 |
 | Ollama 探针 | `GET /api/version`、`GET /api/tags`、`GET /api/ps`、`POST /api/show` | 免鉴权只读，带 Key 时按模型名单过滤 |
 | Ollama 对话 | `POST /api/chat` | 请求转 OpenAI 口径复用主链路；`stream` 缺省为 true，流式回 NDJSON |
