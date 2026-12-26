@@ -26,9 +26,9 @@ import kotlinx.serialization.json.buildJsonObject
  * 选号转发上游 `/audio/speech`，把上游返回的二进制音频原样回给客户端。
  * 以及 `POST /v1/audio/transcriptions`（语音转写）：客户端用 multipart 上传 `file`，
  * 网关校验后交给适配器重建 multipart 转发上游 `/audio/transcriptions`，响应体原样透传。
- * `translations` / `realtime` 仍未实现，网关回 501。
+ * `translations` 同口径实现。`realtime` 等源项目不存在的路径不登记，走 404 兜底。
  *
- * 源项目 `api/` 下没有音频模块（桌面版同样回 501），因此这里的参数口径按 OpenAI 公开契约
+ * 源项目 `api/` 下没有音频模块，因此这里的参数口径按 OpenAI 公开契约
  * 与移动端实际需要定：`model`、`input`、`voice` 必填，其余字段按允许清单校验。
  */
 class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerConfig) {

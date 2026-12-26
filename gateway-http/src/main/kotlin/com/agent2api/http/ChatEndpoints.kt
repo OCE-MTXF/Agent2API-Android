@@ -146,11 +146,17 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
         return JsonObject(payload + ("model" to JsonPrimitive(normalized)))
     }
 
-    suspend fun countTokens(call: ApplicationCall, protocol: ClientProtocol) {
+    suspend fun countTokens(call: ApplicationCall, protocol: ClientProtocol, claudeDesktop: Boolean = false) {
         call.applyCors()
         try {
             val auth = call.authenticate(deps)
-            val body = translate(protocol, parseJsonBody(call.receiveBodyText(config.maxBodyBytes)))
+            val inbound = parseJsonBody(call.receiveBodyText(config.maxBodyBytes))
+            val normalized = if (claudeDesktop) {
+                normalizeClaudeDesktopModel(inbound as? JsonObject ?: throw GatewayError.badRequest("请求体必须是 JSON 对象"))
+            } else {
+                inbound
+            }
+            val body = translate(protocol, normalized)
             val resolved = deps.catalogProvider.current().resolve(body.str("model"))
             ProtocolTranslator.checkModelLength(resolved.model)
             checkModelScope(resolved.model, auth.scopeModels)?.let { throw it }

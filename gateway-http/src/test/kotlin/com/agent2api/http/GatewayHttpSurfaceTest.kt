@@ -4,10 +4,12 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.options
 import io.ktor.client.request.post
+import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
@@ -110,17 +112,30 @@ class GatewayHttpSurfaceTest {
     }
 
     @Test
-    fun unimplementedRouteReturns501() = testApplication {
+    fun staleSourceRoutesReturnNotFound() = testApplication {
         application { gatewayModule(testDeps(), ServerConfig()) }
 
-        val response = client.post("/v1/audio/realtime") {
-            header("x-api-key", "sk-test")
-            contentType(ContentType.Application.Json)
-            setBody(json("""{"model":"gpt-test"}"""))
+        // 源项目 3.6.11-beta.1 中不存在这些路径（此前登记为 501 占位，已移除）。
+        val paths = listOf(
+            "/v1/audio/realtime" to HttpMethod.Post,
+            "/v1/realtime/ws" to HttpMethod.Get,
+            "/v1/gateway/requests" to HttpMethod.Get,
+            "/v1/metrics" to HttpMethod.Get,
+            "/v1/session/compact" to HttpMethod.Post,
+            "/v1/internal/usage" to HttpMethod.Post,
+        )
+        for ((path, method) in paths) {
+            val response = client.request(path) {
+                this.method = method
+                header("x-api-key", "sk-test")
+                if (method == HttpMethod.Post) {
+                    contentType(ContentType.Application.Json)
+                    setBody("{}")
+                }
+            }
+            assertEquals("$path 应落 404 兜底", HttpStatusCode.NotFound, response.status)
+            assertTrue(response.bodyAsText().contains("type\":\"not_found"))
         }
-
-        assertEquals(HttpStatusCode.NotImplemented, response.status)
-        assertTrue(response.bodyAsText().contains("not_implemented"))
     }
 
     @Test

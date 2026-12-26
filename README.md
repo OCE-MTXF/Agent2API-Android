@@ -37,18 +37,18 @@ gradle :app:assembleDebug
 | --- | --- | --- |
 | OpenAI Chat | `POST /v1/chat/completions` | 含流式 `stream: true` |
 | OpenAI Responses | `POST /v1/responses`、`WS /v1/responses` | 含流式事件与 `previous_response_id` 会话续写；WebSocket 入口为 Android 新增（手机端长连接省电），支持 `response.create` 文本帧、`previous_response_id` 仅认本连接历史、`generate:false` 预热，普通 GET 回 426 |
-| Anthropic Messages | `POST /anthropic/v1/messages` | 含 `anthropic-version` 校验 |
-| 计数 | `POST /v1/messages/count_tokens` | 估算 token 数 |
+| Anthropic Messages | `POST /v1/messages` | 含 `anthropic-version` 校验 |
+| 计数 | `POST /v1/messages/count_tokens`、`POST /v1/chat/completions/count_tokens`、`POST /v1/responses/count_tokens`、`POST /claude-desktop/v1/messages/count_tokens` | 估算 token 数，不调上游；Claude Desktop 入口同样先还原编码路由模型 ID |
 | OpenAI Embeddings | `POST /v1/embeddings` | 校验规则与桌面版一致，响应体原样透传；Anthropic 协议上游回 501 |
 | Rerank 重排 | `POST /v1/rerank` | 校验规则与桌面版一致（多模态 query/documents、top_n/rank_fields 等），响应体原样透传 |
-| 图片生成 / 编辑 | `POST /v1/images/generations`、`POST /v1/images/edits`、`GET /v1/images/files/{id}` | 非流式，校验规则与桌面版一致；需显式传 `model`（Android 暂不做图片模型自动挑选）。编辑支持 multipart（`image`/`image[]` 等字段）与 JSON `images[].image_url`；参考图接受 `data:image/...;base64` 内联图与无凭证的 http(s) 外链——外链由安全下载器回源（仅公网地址、不带账号凭证与 Cookie、最多 4 次跳转、单张 ≤32 MiB、总时限 15 秒），下载或校验失败按桌面版口径回 400，单张仍限 10 MiB。生成结果按桌面版 `image_output` 归一：`b64_json` 校验后内联返回（标准 base64），`response_format=url` 时无转码需求的上游链接原样透传，内联/需转码的图片写入内存短期缓存（默认 128 MiB、1 小时过期、`AGENT2API_IMAGE_CACHE_MB` 可调，淘汰最久未用）并改写为 `{网关}/v1/images/files/{id}`——该下载链接免网关鉴权、响应只带 `Content-Type` / `Cache-Control: private, no-store` / `X-Content-Type-Options: nosniff`，失效统一 404；`output_format`（png/jpeg/webp）与 `output_compression`（仅 jpeg）通过 `BitmapFactory`/`Bitmap.compress` 转码。`/v1/images/variations` 仍回 501 |
-| 语音合成 | `POST /v1/audio/speech` | OpenAI 兼容入站（`input`/`voice`/`response_format`/`speed`/`instructions`），上游返回的音频字节与 content-type 原样透传；桌面版无此入口，属 Android 新增能力（手机端离线朗读、听书等场景）。`realtime` 仍回 501 |
+| 图片生成 / 编辑 | `POST /v1/images/generations`、`POST /v1/images/edits`、`GET /v1/images/files/{id}` | 非流式，校验规则与桌面版一致；需显式传 `model`（Android 暂不做图片模型自动挑选）。编辑支持 multipart（`image`/`image[]` 等字段）与 JSON `images[].image_url`；参考图接受 `data:image/...;base64` 内联图与无凭证的 http(s) 外链——外链由安全下载器回源（仅公网地址、不带账号凭证与 Cookie、最多 4 次跳转、单张 ≤32 MiB、总时限 15 秒），下载或校验失败按桌面版口径回 400，单张仍限 10 MiB。生成结果按桌面版 `image_output` 归一：`b64_json` 校验后内联返回（标准 base64），`response_format=url` 时无转码需求的上游链接原样透传，内联/需转码的图片写入内存短期缓存（默认 128 MiB、1 小时过期、`AGENT2API_IMAGE_CACHE_MB` 可调，淘汰最久未用）并改写为 `{网关}/v1/images/files/{id}`——该下载链接免网关鉴权、响应只带 `Content-Type` / `Cache-Control: private, no-store` / `X-Content-Type-Options: nosniff`，失效统一 404；`output_format`（png/jpeg/webp）与 `output_compression`（仅 jpeg）通过 `BitmapFactory`/`Bitmap.compress` 转码 |
+| 语音合成 | `POST /v1/audio/speech` | OpenAI 兼容入站（`input`/`voice`/`response_format`/`speed`/`instructions`），上游返回的音频字节与 content-type 原样透传；桌面版无此入口，属 Android 新增能力（手机端离线朗读、听书等场景） |
 | 语音转写 / 翻译 | `POST /v1/audio/transcriptions`、`POST /v1/audio/translations` | multipart 上传音频（`file` 必填，≤25MB），`model`/`prompt`/`response_format`/`temperature`（转写另有 `language`）校验后转给上游，返回的 json/text/srt/vtt 字节与 content-type 原样透传；桌面版同样无此入口，属 Android 新增能力 |
 | 决策模型 | `POST /v1/decisions`、`POST /v1/systemone` | 与桌面版一致的决策入口：客户端协议由路由决定，账号的「上游协议」可配成 Decisions / System One，两者不一致时自动双向翻译（`input`↔`state`、`questions` 数组↔对象、`answers` 回程翻译）；校验规则逐条对齐源项目，火山方舟的 System One 自动补 `ark-beta-systemone-api` |
 | 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
-| Claude Desktop 3P | `GET /claude-desktop/v1/models`、`POST /claude-desktop/v1/messages` | 供 Claude Desktop 的 3P 自定义上游使用：模型列表里的非 Claude 模型会编码成 `claude-fable-a2a-<hex>x` 路由 ID，对话入口再解码还原；请求里的 `[1m]` 后缀会被剥掉，未知的编码 ID 直接 404 |
+| Claude Desktop 3P | `GET /claude-desktop/v1/models`、`POST /claude-desktop/v1/messages`、`POST /claude-desktop/v1/messages/count_tokens` | 供 Claude Desktop 的 3P 自定义上游使用：模型列表里的非 Claude 模型会编码成 `claude-fable-a2a-<hex>x` 路由 ID，对话与计数入口再解码还原；请求里的 `[1m]` 后缀会被剥掉，未知的编码 ID 直接 404 |
 | Google Gemini | `GET /v1beta/models`、`GET /v1beta/models/{model}`、`POST /v1beta/models/{model}:generateContent`、`POST /v1beta/models/{model}:streamGenerateContent`、`POST /v1beta/models/{model}:countTokens` | Gemini 原生入口：`contents`/`systemInstruction`/`functionCall`/`inlineData` 与 OpenAI 口径互转，错误统一 `{error:{code,message,status}}` 信封；Key 支持 `?key=` 或 `x-goog-api-key`（不区分大小写）；流式入口默认输出 JSON 数组流，带 `?alt=sse` 时输出 SSE（每帧 `data: <json>`，无 `event:` 行） |
-| 健康检查 | `GET /healthz` | 免鉴权 |
+| 健康检查 | `GET /health` | 免鉴权 |
 | Ollama 探针 | `GET /api/version`、`GET /api/tags`、`GET /api/ps`、`POST /api/show` | 免鉴权只读，带 Key 时按模型名单过滤 |
 | Ollama 对话 | `POST /api/chat` | 请求转 OpenAI 口径复用主链路；`stream` 缺省为 true，流式回 NDJSON |
 
@@ -95,6 +95,7 @@ gradle :gateway-core:test :provider-api:test :provider-openai-compat:test :gatew
   clientId、refresh 做 `refresh_token` 交换（https:443、不跟随重定向、响应限 128 KiB），
   并用一次性 stamp 防止在插件未落盘时重复消费；该插件的 `requires` 目前已全部满足。
 - WASM 插件里的 `native.call` 特权能力（例如需要宿主实现专属回合的上游）尚未实现。
+- 桌面的「工具服务」整层（网络搜索 `/api/web-search`、`/skill/web-search`、MCP 服务 `/mcp/web-search|vision|image-generation` 等路由，以及它们的配置页）尚未移植，这些路径当前落到 404 兜底；源项目 3.6.11-beta.1 中不存在的路径（如 `/v1/realtime*`、`/v1/gateway/*`、`/v1/metrics`、`/v1/session/*`、`/v1/internal/*`、`/v1/responses/{id}`）同样回 404。
 - `zcode` / `zcode-intl` 的套餐池通道已可用（`protocol.convert.v1` 与 `verification.lease.*`），但安卓端没有桌面端「模型验证码池 / 领取验证」的管理入口；被官方人机验证拦截时按插件自身的 `local_precondition` 提示处理。
 - 真机验证以雷电模拟器（Android 9）为主，更高版本未做全量回归。
 
