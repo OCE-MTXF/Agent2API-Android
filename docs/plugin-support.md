@@ -2,13 +2,15 @@
 
 安卓版与桌面端共用同一套提供商 WASM 插件（`agent2api-wasm-<id>`，ABI 版本 1）。宿主的 manifest 能力（`requires`）决定插件能否启动；缺失能力会在插件页红色列出并禁止自检。每个提供商右侧的「能力」按钮会逐项列出所声明的宿主能力与状态（已实现 / 兼容占位 / 缺失）及原因，方便判断某家为什么只能登录不能聊天。
 
-当前 **27 / 34** 家能力齐全（`requires` 无缺口），其中 `accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`、`cline-free` 等只用宿主通用协议；其余家额外声明了登录或桌面端能力，安卓端以「已实现 / 兼容占位」方式逐个放行，仍有 **7 家**存在缺口。
+当前 **29 / 34** 家能力齐全（`requires` 无缺口），其中 `accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`、`cline-free` 等只用宿主通用协议；其余家额外声明了登录或桌面端能力，安卓端以「已实现 / 兼容占位」方式逐个放行，仍有 **5 家**存在缺口（`antigravity`、`catpaw`、`doubaowork`、`zcode`、`zcode-intl`）。
 
 宿主已声明的能力（43）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、login.sms.alicom4.v1、login.managed.v1、login.loopback.v1、credential.kiro-external-refresh.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1、login.codearts.v1、http.codearts-session.v1、login.captcha.geetest.v1、login.captcha.alicom4.v1、login.captcha.aliyun.v1、resources.cookie-file.v1。
 
 > `checkin.rolling.v1`、`tasks.v1`、`images.v1`、`protocol.convert.v1` 属于宿主承担契约的能力：安卓端没有签到、任务、生图入口，协议转换由宿主自己的编码器完成，插件不会在这些路径上被调用。对纯聊天场景是安全的，但不等于完整实现。
 
 > `native.helpers.v1`、`desktop.credentials.v1`、`desktop.launch.v1` 属于**兼容占位**：声明它们只是让插件能通过能力协商启动；一旦插件真的走到「导入桌面本机登录态」「拉起桌面客户端」「原生辅助轮换」这些路径，宿主会返回 `native_helper_unavailable`（账号对话框里提示改用令牌登录或网页登录）。因此这些家可以加载、可以用令牌/网页登录、可以聊天，但**不能**从桌面客户端导入现成登录态。
+
+> `crypto.monkeycode-cap.v1` 已按桌面 `plugin_host/wasm/monkeycode_cap.rs` 的算法真实实现（`MonkeycodeCap`：FNV-1a + xorshift32 生成 salt/target、SHA-256 搜索 nonce、最多 2 路并发、60 秒预算与取消标记），`monkeycode` / `monkeycode-intl` 因此能完成聊天前的计算验证。`http.managed-task.v1` 只是**兼容占位**（桌面端同样未开放 `managed_task` 执行 ABI，插件的聊天流走自身 `http.*` 与 `stream.*`，不依赖托管任务）；若插件真的发起托管任务调用，宿主会返回明确的不可用提示。
 
 > `login.interaction.v1` 已接通：账号对话框里的「插件登录」会走 `PluginLoginFlow`（宿主生成流程标识 → 插件返回授权地址与轮询间隔 → 系统浏览器授权 → 轮询取回凭据写入账号）。
 
@@ -59,8 +61,8 @@
 | `antigravity` | 1 | antigravity.acp.v1 |
 | `codearts` | 0 | 可用（华为云授权登录 + 会话心跳） |
 | `doubaowork` | 2 | claim.doubao-tasks.v1<br>http.doubao-turn.v1 |
-| `monkeycode` | 2 | http.managed-task.v1<br>crypto.monkeycode-cap.v1 |
-| `monkeycode-intl` | 2 | http.managed-task.v1<br>crypto.monkeycode-cap.v1 |
+| `monkeycode` | 0 | 可用（MonkeyCode 计算验证；托管任务仅放行协商） |
+| `monkeycode-intl` | 0 | 可用（MonkeyCode 计算验证；托管任务仅放行协商） |
 | `zcode` | 2 | verification.account.v1<br>verification.claim.v1 |
 | `zcode-intl` | 2 | verification.account.v1<br>verification.claim.v1 |
 | `codar` | 0 | 可用（短信验证码登录 + alicom4 人机验证） |
@@ -69,12 +71,12 @@
 
 - `native.helpers.v1` / `desktop.credentials.v1`：读取桌面客户端本地凭证与系统钥匙串。
 - `desktop.launch.v1`：拉起桌面程序。
-- `http.*-turn.v1` / `crypto.*` / `claim.*` / `verification.*`：依赖主程序模拟客户端私有接口、私有加密或验证码换券。
+- `http.*-turn.v1` / `claim.*` / `verification.*`：依赖主程序模拟客户端私有接口、私有加密或验证码换券（`crypto.monkeycode-cap.v1` 已实现，不再在此列）。
 - `antigravity.acp.v1`：依赖本机 `agy` CLI 的 ACP。
 
 ## 后续可补齐的宿主能力
 
-1. `http.managed-task.v1` / `crypto.*` / `claim.*` / `verification.*`：提供商专属接口。
+1. `http.managed-task.v1` / `claim.*` / `verification.*`：提供商专属接口（`crypto.monkeycode-cap.v1` 已补齐）。
 2. `http.catpaw-turn.v1`：需要把桌面端的 catpaw 回合引擎（约 5600 行 Rust）移植为 Kotlin。
 
 ## 插件登录怎么用
@@ -93,7 +95,7 @@
 
 凭据落库后，后续对话请求由插件自己读取 `credentials`，与内置 Provider 行为一致；`external-idp` 凭据的续期由宿主的 `credential.kiro-external-refresh.v1` 代劳。
 
-## 其余 7 家：逐家缺口
+## 其余 5 家：逐家缺口
 
 | Provider | 缺少的能力 | 声明的桌面 helper | 托管登录 profile |
 | --- | --- | --- | --- |
@@ -101,15 +103,14 @@
 | `catpaw` | `http.catpaw-turn.v1` | `desktop.credentials.catpaw.v1` | `catpaw.passport.v1` |
 | `doubaowork` | `claim.doubao-tasks.v1`<br>`http.doubao-turn.v1` | `desktop.credentials.doubaowork.v1` | — |
 | `kuku` | — | `desktop.credentials.kuku.v1`（仅桌面本机登录态） | — |
-| `monkeycode` / `monkeycode-intl` | `http.managed-task.v1`<br>`crypto.monkeycode-cap.v1` | — | — |
 | `zcode` / `zcode-intl` | `verification.account.v1`<br>`verification.claim.v1` | — | — |
 
 结论（按可移植性排序）：
 
 1. **依赖本地程序**：`antigravity` 依赖本机 `agy` CLI 的 ACP。
-2. **依赖私有协议或私有加密**：`doubaowork`、`monkeycode`（`*-turn` / 私有加密）、`zcode`（验证码换券）；`catpaw` 需要移植整套回合引擎。
+2. **依赖私有协议或私有加密**：`doubaowork`、`zcode`（验证码换券）；`catpaw` 需要移植整套回合引擎。
 
-这几类都不是「补一个通用宿主方法」能解决的；安卓端要么逐家移植主程序逻辑（每家几百到上千行 Rust ↔ Kotlin），要么在「账号」页用 OpenAI 兼容配置接入同类上游。当前剧本：**27 家开箱即用（含 kiro 双段授权与外部续期、codearts 华为云授权、kuku 客户端 Cookie 库导入、astudio / autoclaw-intl / codar 人机验证登录）+ 若干短信/表单登录 + 其余按上表原因明确标注**。
+这几类都不是「补一个通用宿主方法」能解决的；安卓端要么逐家移植主程序逻辑（每家几百到上千行 Rust ↔ Kotlin），要么在「账号」页用 OpenAI 兼容配置接入同类上游。当前剧本：**29 家开箱即用（含 kiro 双段授权与外部续期、codearts 华为云授权、kuku 客户端 Cookie 库导入、astudio / autoclaw-intl / codar 人机验证登录、monkeycode 计算验证）+ 若干短信/表单登录 + 其余按上表原因明确标注**。
 
 ## 插件安装入口
 

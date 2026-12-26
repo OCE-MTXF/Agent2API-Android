@@ -320,6 +320,12 @@ class WasmPluginSession(
                 if (p.isNotEmpty()) throw CodeArtsSession.CodeArtsSessionException("CodeArts 会话注销不接受参数")
                 CodeArtsSession.close(accountId)
             }
+            // crypto.monkeycode-cap.v1：MonkeyCode 官方计算验证（签到 PoW，与桌面端 monkeycode_cap.rs 一致）。
+            "crypto.monkeycode.cap.solve" -> try {
+                MonkeycodeCap.solve(providerId, p)
+            } catch (error: MonkeycodeCap.MonkeycodeCapException) {
+                throw PluginCallException(WireError(error.message ?: "MonkeyCode 计算验证失败", code = error.code))
+            }
             else -> throw PluginCallException(WireError("宿主不支持该能力：$method", code = "unsupported"))
         }
     }
