@@ -113,6 +113,12 @@ val HOST_CAPABILITIES: Set<String> = setOf(
     // 库库（kuku）官方客户端的 Cookie 数据库导入：用户在系统文件选择器里挑 .db，
     // 宿主只读地解析出 BDUSS 等 Cookie 后一次性交给插件（见 CookieDatabase）。
     "resources.cookie-file.v1",
+    // MonkeyCode 官方计算验证（签到/领取奖励的 PoW）：纯算法能力，安卓端逐行复刻桌面端
+    // `monkeycode_cap.rs`（见 MonkeycodeCap）。
+    "crypto.monkeycode-cap.v1",
+    // 兼容占位：MonkeyCode 托管任务服务在桌面端也未向插件开放执行 ABI（`managed_task.rs` 头注释），
+    // 安卓端只登记能力名让插件通过加载协商；真正调用 managed_task.* 会得到 unsupported。
+    "http.managed-task.v1",
 )
 
 /** `init` 回包里的宿主契约（与上游 `wasm/mod.rs::contract()` 同名同构，只保留插件会读的字段）。 */
@@ -163,6 +169,7 @@ val PLACEHOLDER_CAPABILITIES: Map<String, String> = mapOf(
     "native.helpers.v1" to "桌面端外部程序/本地工具能力，安卓没有对应子系统",
     "desktop.credentials.v1" to "桌面端凭据库（系统钥匙串、本机浏览器凭据），安卓没有对应子系统",
     "desktop.launch.v1" to "桌面端拉起本机进程（如 agy、code CLI），安卓没有对应子系统",
+    "http.managed-task.v1" to "MonkeyCode 托管任务服务在桌面端也未开放执行 ABI，安卓同样只放开能力协商，任务流不可用",
 )
 
 data class CapabilityStatus(

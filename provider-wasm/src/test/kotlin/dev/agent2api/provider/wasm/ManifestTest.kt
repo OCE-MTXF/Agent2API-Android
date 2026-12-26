@@ -86,6 +86,28 @@ class ManifestTest {
     }
 
     @Test
+    fun monkeycodeCapabilitiesUnlockChatButKeepManagedTaskAsShim() {
+        // MonkeyCode / MonkeyCode Intl 的 requires：计算验证已由宿主实现（MonkeycodeCap），
+        // 托管任务服务桌面端同样没有开放执行 ABI，只作为兼容占位登记。
+        val spec = WasmSpec(
+            1,
+            listOf("http.managed-task.v1", "crypto.monkeycode-cap.v1"),
+            emptyList(),
+            emptyList(),
+        )
+        assertTrue(spec.missingCapabilities().isEmpty())
+        assertEquals(
+            listOf(CapabilityState.Placeholder, CapabilityState.Supported),
+            spec.capabilityReport().map { it.state },
+        )
+        assertEquals(
+            "MonkeyCode 托管任务服务在桌面端也未开放执行 ABI，安卓同样只放开能力协商，任务流不可用",
+            spec.capabilityReport()[0].note,
+        )
+        assertNull(spec.capabilityReport()[1].note)
+    }
+
+    @Test
     fun defaultsWasmFileNameFromPackId() {
         val manifest = PackManifest.parse(Json.parseToJsonElement("""{"id":"agent2api-wasm-x"}""") as JsonObject)
         assertEquals("x.wasm", manifest.wasmFile)
