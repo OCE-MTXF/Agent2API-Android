@@ -58,7 +58,7 @@ gradle :app:assembleDebug
 ## 插件兼容
 
 Android 端用 [Chicory](https://github.com/dylibso/chicory) 在 JVM 内运行桌面版的 WASM 供应商插件，
-宿主实现 `agent2api.call/read`、`http.*`、`store.*`、`settings.*`、`state.*`、`stream.*`、`lock.*` 等接口。
+宿主实现 `agent2api.call/read`、`http.*`、`account.*`、`store.*`、`ledger.*`、`settings.*`、`state.*`、`stream.*`、`lock.*`、`random.bytes` 等接口。
 插件安装后即可像内置供应商一样添加账号并转发请求。兼容性矩阵见 [docs/plugin-support.md](docs/plugin-support.md)。
 
 ## 目录结构

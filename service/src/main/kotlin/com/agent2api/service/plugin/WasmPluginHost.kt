@@ -104,6 +104,20 @@ class WasmPluginSession(
                 writeLedger(p.string("kind") ?: "default", p["value"] ?: JsonNull)
                 JsonNull
             }
+            // 桌面 3.6.11 `plugin_host/wasm/services.rs` 的现役方法名（与旧版 store.* 并存）：
+            // 插件自续期走 `account.update`（期望值 CAS 写回），台账读写走 `ledger.*`。
+            "ledger.get" -> readLedger(ledgerKindOrThrow(p))
+            "ledger.put" -> {
+                val kind = ledgerKindOrThrow(p)
+                val value = p["value"] ?: JsonNull
+                if (value.toString().length > 64 * 1024) {
+                    throw PluginCallException(WireError("插件台账超过大小限制"))
+                }
+                writeLedger(kind, value)
+                JsonNull
+            }
+            "account.update" -> updateAccount(p)
+            "random.bytes" -> JsonPrimitive(randomBytesOrThrow(p))
             "settings.get" -> JsonPrimitive(setting(settingsKey(p.string("key") ?: "")) ?: "")
             "settings.set" -> {
                 putSetting(settingsKey(p.string("key") ?: ""), (p["value"] ?: JsonNull).toString())
@@ -406,7 +420,8 @@ class WasmPluginSession(
     }
 
     private fun accountJson(): JsonElement {
-        val record = account
+        // 同一次调用里插件可能刚通过 `account.update` 写回新凭据；读取以存储快照为准。
+        val record = storage.getAccount(accountId) ?: account
         return buildJsonObject {
             put("id", accountId.toString())
             put("provider", providerId)
@@ -444,6 +459,46 @@ class WasmPluginSession(
 
     private fun writeLedger(kind: String, value: JsonElement) {
         putSetting(ledgerKey(kind), value.toString())
+    }
+
+    private fun ledgerKindOrThrow(p: JsonObject): String = try {
+        WasmHostAbi.ledgerKind(p)
+    } catch (error: IllegalArgumentException) {
+        throw PluginCallException(WireError(error.message ?: "台账名称无效"))
+    }
+
+    private fun randomBytesOrThrow(p: JsonObject): String = try {
+        WasmHostAbi.randomBytes(p.long("length"))
+    } catch (error: IllegalArgumentException) {
+        throw PluginCallException(WireError(error.message ?: "随机字节长度无效"))
+    }
+
+    /**
+     * `account.update`：按桌面语义做「期望值 CAS」写回——只有当前凭据仍等于插件读到的
+     * `expect`（对象，或旧版 JSON 字符串）时才写入 `secret`，并可选同步 `public.name`。
+     * 期望值已变化返回 `{updated:false}`（不是错误），插件应重新读账号再决定。
+     */
+    private fun updateAccount(p: JsonObject): JsonElement {
+        if (p.toString().length > 512 * 1024) {
+            throw PluginCallException(WireError("插件账号写入超过大小限制"))
+        }
+        val secret = p["secret"] as? JsonObject
+        val view = p["public"] as? JsonObject
+        val expect = WasmHostAbi.expectedSecret(p["expect"] ?: JsonNull)
+        if (secret == null || view == null || expect == null) {
+            throw PluginCallException(WireError("账号写入必须包含凭据原值、新值和公开视图"))
+        }
+        val current = storage.getAccount(accountId) ?: account
+        val currentSecret = current?.credentials ?: JsonObject(emptyMap())
+        if (currentSecret != expect) {
+            return buildJsonObject { put("updated", JsonPrimitive(false)) }
+        }
+        runBlocking { storage.saveCredentials(accountId, secret) }
+        val name = (view["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        if (name != null && name != current?.name) {
+            runBlocking { storage.renameAccount(accountId, name, current?.priority ?: 0) }
+        }
+        return buildJsonObject { put("updated", JsonPrimitive(true)) }
     }
 
     private fun storeKey(account: String) = "plugin.store.$providerId.$account"
