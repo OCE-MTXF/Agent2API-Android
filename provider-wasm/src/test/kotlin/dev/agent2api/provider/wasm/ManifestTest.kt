@@ -108,6 +108,23 @@ class ManifestTest {
     }
 
     @Test
+    fun zcodeCapabilitiesUnlockPlanPoolChannel() {
+        // zcode / zcode-intl 套餐池通道依赖协议转换（protocol.convert.v1）与领取验证租约；
+        // 两者都由宿主真正实现（WasmProtocolConverters / WasmVerificationLeases）。
+        val spec = WasmSpec(
+            1,
+            listOf("protocol.convert.v1", "verification.account.v1", "verification.claim.v1"),
+            emptyList(),
+            emptyList(),
+        )
+        assertTrue(spec.missingCapabilities().isEmpty())
+        assertEquals(
+            listOf(CapabilityState.Supported, CapabilityState.Supported, CapabilityState.Supported),
+            spec.capabilityReport().map { it.state },
+        )
+    }
+
+    @Test
     fun defaultsWasmFileNameFromPackId() {
         val manifest = PackManifest.parse(Json.parseToJsonElement("""{"id":"agent2api-wasm-x"}""") as JsonObject)
         assertEquals("x.wasm", manifest.wasmFile)

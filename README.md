@@ -59,6 +59,7 @@ gradle :app:assembleDebug
 
 Android 端用 [Chicory](https://github.com/dylibso/chicory) 在 JVM 内运行桌面版的 WASM 供应商插件，
 宿主实现 `agent2api.call/read`、`http.*`、`account.*`、`store.*`、`ledger.*`、`settings.*`、`state.*`、`stream.*`、`lock.*`、`random.bytes` 等接口。
+其中 `protocol.*`（chat 请求 ↔ Anthropic Messages、Anthropic SSE → chat SSE）与 `verification.lease.*`（领取验证租约登记）已实现，`zcode` / `zcode-intl` 的套餐池通道因此可用。
 插件安装后即可像内置供应商一样添加账号并转发请求。兼容性矩阵见 [docs/plugin-support.md](docs/plugin-support.md)。
 
 ## 目录结构
@@ -94,6 +95,7 @@ gradle :gateway-core:test :provider-api:test :provider-openai-compat:test :gatew
   clientId、refresh 做 `refresh_token` 交换（https:443、不跟随重定向、响应限 128 KiB），
   并用一次性 stamp 防止在插件未落盘时重复消费；该插件的 `requires` 目前已全部满足。
 - WASM 插件里的 `native.call` 特权能力（例如需要宿主实现专属回合的上游）尚未实现。
+- `zcode` / `zcode-intl` 的套餐池通道已可用（`protocol.convert.v1` 与 `verification.lease.*`），但安卓端没有桌面端「模型验证码池 / 领取验证」的管理入口；被官方人机验证拦截时按插件自身的 `local_precondition` 提示处理。
 - 真机验证以雷电模拟器（Android 9）为主，更高版本未做全量回归。
 
 ## 许可
