@@ -6,7 +6,7 @@
 ## 这是什么
 
 - 手机端直接承载网关：前台服务 + 本地 HTTP 服务（默认 `0.0.0.0:3065`），同一局域网的其他设备都能调用。
-- 四种入口协议：`POST /v1/chat/completions`、`POST /anthropic/v1/messages`、`POST /v1/responses`、`POST /v1/messages/count_tokens`。
+- 多种入口协议：OpenAI Chat / Responses（含 WebSocket）、Anthropic Messages、Google Gemini、Claude Desktop 3P、图片 / 重排 / 嵌入 / 语音 / 决策、Ollama 探针与对话等，详见下方「协议支持」。
 - 上游协议可选 OpenAI Chat / OpenAI Responses / Anthropic Messages，按供应商配置切换，并在必要时做协议互转。
 - 账号、网关 Key、模型绑定、请求日志全部落 SQLite，密钥用 Android Keystore 派生的 AES-GCM 加密。
 
@@ -103,4 +103,4 @@ gradle :gateway-core:test :provider-api:test :provider-openai-compat:test :gatew
 
 ## 许可
 
-与上游项目一致。
+与上游项目一致（AGPL-3.0）。上游仓库：[logictech-gsdt/Agent2API-Android](https://github.com/logictech-gsdt/Agent2API-Android)。
