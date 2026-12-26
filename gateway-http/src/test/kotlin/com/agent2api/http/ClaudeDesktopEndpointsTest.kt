@@ -99,4 +99,28 @@ class ClaudeDesktopEndpointsTest {
         assertEquals(HttpStatusCode.NotFound, response.status)
         assertTrue(provider.calls.isEmpty())
     }
+
+    @Test
+    fun countTokensRestoresEncodedModel() = testApplication {
+        val provider = FakeProvider()
+        val catalog = ModelCatalog(
+            listOf(com.agent2api.core.ModelBinding(model = "deepseek-v4", provider = "openai", upstreamModel = "deepseek-v4-upstream")),
+        )
+        application { gatewayModule(testDeps(catalog = catalog, provider = provider), ServerConfig()) }
+
+        val encoded = ClaudeDesktopModels.encodeGatewayModelId("deepseek-v4")
+        val response = client.post("/claude-desktop/v1/messages/count_tokens") {
+            header("x-api-key", "sk-test")
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"$encoded","messages":[{"role":"user","content":"hello world"}]}""")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body.contains("\"estimated\":true"))
+        val tokens = Regex("\"input_tokens\":(\\d+)").find(body)?.groupValues?.get(1)?.toInt() ?: 0
+        assertTrue("input_tokens 应大于 0：$body", tokens > 0)
+        // count_tokens 只估算，不真正调上游。
+        assertTrue(provider.calls.isEmpty())
+    }
 }

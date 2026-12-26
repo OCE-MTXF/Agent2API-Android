@@ -20,9 +20,12 @@ import kotlinx.serialization.json.put
  * 网关路由表 —— 1:1 对齐源项目 `http.rs::gateway_router`。
  *
  * 本期实现：health、models 系列、chat/messages/responses 三种对话入口与各自的
- * count_tokens。其余源路由全部登记为 **501 `not_implemented`**，而不是 404：
- * 客户端能据此区分「路径拼错」与「Android 版暂未支持」。未登记的路径落到兜底 404，
- * 文案沿用源项目 `Not found: {method} {path}`。
+ * count_tokens。源项目（3.6.11-beta.1）没有的路径不登记，走兜底 404，
+ * 文案沿用源项目 `Not found: {method} {path}`；有但 Android 尚未实现的功能
+ * （如工具服务 /api/web-search、/mcp 系列、/skill/web-search）当前同样落 404。
+ * 注意：源项目 3.6.11-beta.1 中不存在 /v1/gateway 系列、/v1/realtime 系列、/v1/metrics、
+ * /v1/session 系列、/v1/internal 系列、/v1/antigravity/models/refresh、/v1/responses/{id}
+ * 等路径，此前的 501 占位属历史残留，已移除。
  */
 fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
     install(WebSockets)
@@ -52,6 +55,7 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         // Claude Desktop 3P：模型发现用编码路由 ID，对话入口复用 Anthropic 口径并还原模型名。
         get("/claude-desktop/v1/models") { models.claudeDesktopModels(call) }
         post("/claude-desktop/v1/messages") { chats.chat(call, ClientProtocol.ANTHROPIC, claudeDesktop = true) }
+        post("/claude-desktop/v1/messages/count_tokens") { chats.countTokens(call, ClientProtocol.ANTHROPIC, claudeDesktop = true) }
 
         // Google Gemini 原生入站（源 api/gemini.rs）：模型发现 + generateContent/countTokens。
         get("/v1beta/models") { gemini.listModels(call) }
@@ -93,26 +97,6 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/v1/decisions") { decisions.createDecisions(call) }
         post("/v1/systemone") { decisions.createSystemOne(call) }
 
-        // ── 源项目已存在、Android 版尚未实现的路由：501 ──
-        notImplemented("POST", "/v1/audio/realtime")
-        notImplemented("GET", "/v1/audio/realtime/ws")
-        notImplemented("POST", "/v1/realtime")
-        notImplemented("GET", "/v1/realtime/ws")
-        notImplemented("GET", "/v1/gateway/cooldowns")
-        notImplemented("GET", "/v1/gateway/requests")
-        notImplemented("GET", "/v1/gateway/health-history")
-        notImplemented("GET", "/v1/gateway/queue")
-        notImplemented("GET", "/v1/gateway/stats")
-        notImplemented("GET", "/v1/metrics")
-        notImplemented("POST", "/v1/antigravity/models/refresh")
-        notImplemented("POST", "/v1/session/compact")
-        notImplemented("POST", "/v1/session/context")
-        notImplemented("POST", "/v1/internal/codex-intent")
-        notImplemented("POST", "/v1/internal/requests")
-        notImplemented("POST", "/v1/internal/usage")
-        notImplemented("POST", "/v1/internal/usage/history")
-        notImplemented("GET", "/v1/responses/{response_id}")
-
         // 兜底：未登记路径回 404（源 `Not found: {method} {path}`），
         // 预检请求回 200 + CORS 头（源项目对未知路径也放行 OPTIONS）。
         route("{...}") {
@@ -124,15 +108,5 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
             head { call.respondNotFound() }
             options { call.respondOptions() }
         }
-    }
-}
-
-/** 注册一个固定方法 + 固定路径的 501 路由。 */
-private fun io.ktor.server.routing.Routing.notImplemented(method: String, path: String) {
-    when (method.uppercase()) {
-        "GET" -> get(path) { call.respondNotImplemented("$method $path") }
-        "HEAD" -> head(path) { call.respondNotImplemented("$method $path") }
-        "POST" -> post(path) { call.respondNotImplemented("$method $path") }
-        else -> error("未支持的方法: $method")
     }
 }

@@ -145,11 +145,6 @@ suspend fun ApplicationCall.respondGeminiError(error: GatewayError) {
     respondJson(error.safeStatus, com.agent2api.core.GeminiProtocol.errorBody(error.safeStatus, error.message))
 }
 
-/** 未实现的源项目路由：统一 501，便于客户端区分「路径错」与「本版未支持」。 */
-suspend fun ApplicationCall.respondNotImplemented(route: String) {
-    respondGatewayError(GatewayError(501, "该接口尚未在 Android 版实现：$route", code = "not_implemented"))
-}
-
 /**
  * 404 兜底（源 `gateway_router` 的 fallback）。
  *

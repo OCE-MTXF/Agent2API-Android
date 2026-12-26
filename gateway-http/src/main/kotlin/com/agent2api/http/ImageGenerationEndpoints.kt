@@ -25,7 +25,7 @@ import kotlinx.serialization.json.JsonPrimitive
  *
  * 与桌面版的已知差异：桌面版在缺省 `model` 时会从模型目录里挑一个「支持图片能力」的模型，
  * Android 的模型绑定还没有能力标记，因此这里要求显式传 `model`。
- * `/v1/images/edits` 由 [ImageEditEndpoints] 处理；`/v1/images/variations` 仍未实现，网关回 501。
+ * `/v1/images/edits` 由 [ImageEditEndpoints] 处理；源项目网关路由表没有 `/v1/images/variations`，本版不登记。
  */
 class ImageGenerationEndpoints(private val deps: GatewayDeps, private val config: ServerConfig) {
 
