@@ -34,7 +34,7 @@
 
 > `protocol.convert.v1` 已实现（`WasmProtocolConverters`）：zcode / zcode-intl 的套餐池通道会把 chat 请求转成 Anthropic Messages 请求、再把 Anthropic SSE 转回 chat SSE。宿主用网关现有的 `AnthropicUpstream.requestBody` 与 `StreamDecoder` + `ChatStreamEncoder` 完成转换：`protocol.request` 转请求体（模型取插件传入的 wire model）、`protocol.open` / `push` / `close` 维护单次调用内的流句柄（输入分片 base64 ≤64 KiB、结果 ≤4 MiB、收尾必须空数据），上游 `event: error` 会转成 `proxy_error` 帧并以 `[DONE]` 收尾。当前仅支持 `anthropic → chat` 方向，其它协议返回 `unsupported`。
 
-> `verification.account.v1` / `verification.claim.v1` 已实现（`WasmVerificationLeases`）：插件用 `verification.lease.open`（`ttlMs`，上限 50 秒）、`check`（`requestId`）与 `close` 登记领取/实名验证租约，宿主只在单次插件调用内跟踪租约过期与关闭状态。安卓端没有桌面端那套领取验证审核通道与模型验证码池，`captcha.stats` / `captcha.push` 管理动作也不由宿主调度；`zcode` 的套餐池请求若被官方要求人机验证，会按插件自身的 `local_precondition` 提示走。
+> `verification.account.v1` / `verification.claim.v1` 已实现（`WasmVerificationLeases` + `PluginModelCaptcha`）：插件用 `verification.lease.open`（`ttlMs`，上限 50 秒）、`check`（`requestId`）与 `close` 登记领取/实名验证租约，宿主只在单次插件调用内跟踪租约过期与关闭状态。安卓端没有桌面端那套 `/api/zcode/captcha` 管理接口和领取验证审核通道，改为在「账号」页给声明 `verification.account.v1` 的插件账号（`zcode` / `zcode-intl`）提供「验证码」入口（`ModelCaptchaDialog` → `PluginModelCaptcha`）：读取 `captcha.stats` 展示验证码池，必要时联网 `claim.captcha-config` 获取官方阿里云滑块配置，滑块通过后 `captcha.push` 提交令牌，并可 `captcha.cancel` 清空；桌面端的「领取验证 / 套餐池领取」流程未移植。
 
 | 提供商 | 缺失能力数 | 缺少的能力 |
 | --- | --- | --- |

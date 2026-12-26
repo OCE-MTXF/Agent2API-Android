@@ -59,7 +59,8 @@ gradle :app:assembleDebug
 
 Android 端用 [Chicory](https://github.com/dylibso/chicory) 在 JVM 内运行桌面版的 WASM 供应商插件，
 宿主实现 `agent2api.call/read`、`http.*`、`account.*`、`store.*`、`ledger.*`、`settings.*`、`state.*`、`stream.*`、`lock.*`、`random.bytes` 等接口。
-其中 `protocol.*`（chat 请求 ↔ Anthropic Messages、Anthropic SSE → chat SSE）与 `verification.lease.*`（领取验证租约登记）已实现，`zcode` / `zcode-intl` 的套餐池通道因此可用。
+其中 `protocol.*`（chat 请求 ↔ Anthropic Messages、Anthropic SSE → chat SSE）与 `verification.lease.*`（领取验证租约登记）已实现，`zcode` / `zcode-intl` 的套餐池通道因此可用；
+声明 `verification.account.v1` 的插件账号在「账号」页有「验证码」入口，可查看/提交/清空模型验证码池（阿里云滑块 → `captcha.push`）。
 插件安装后即可像内置供应商一样添加账号并转发请求。兼容性矩阵见 [docs/plugin-support.md](docs/plugin-support.md)。
 
 ## 目录结构
@@ -96,7 +97,7 @@ gradle :gateway-core:test :provider-api:test :provider-openai-compat:test :gatew
   并用一次性 stamp 防止在插件未落盘时重复消费；该插件的 `requires` 目前已全部满足。
 - WASM 插件里的 `native.call` 特权能力（例如需要宿主实现专属回合的上游）尚未实现。
 - 桌面的「工具服务」整层（网络搜索 `/api/web-search`、`/skill/web-search`、MCP 服务 `/mcp/web-search|vision|image-generation` 等路由，以及它们的配置页）尚未移植，这些路径当前落到 404 兜底；源项目 3.6.11-beta.1 中不存在的路径（如 `/v1/realtime*`、`/v1/gateway/*`、`/v1/metrics`、`/v1/session/*`、`/v1/internal/*`、`/v1/responses/{id}`）同样回 404。
-- `zcode` / `zcode-intl` 的套餐池通道已可用（`protocol.convert.v1` 与 `verification.lease.*`），但安卓端没有桌面端「模型验证码池 / 领取验证」的管理入口；被官方人机验证拦截时按插件自身的 `local_precondition` 提示处理。
+- `zcode` / `zcode-intl` 的套餐池通道已可用（`protocol.convert.v1` 与 `verification.lease.*`），账号页的「验证码」入口可管理模型验证码池（`captcha.stats`、`claim.captcha-config`、`captcha.push`、`captcha.cancel`）；桌面端的「领取验证 / 套餐池领取」流程未移植。
 - 真机验证以雷电模拟器（Android 9）为主，更高版本未做全量回归。
 
 ## 许可

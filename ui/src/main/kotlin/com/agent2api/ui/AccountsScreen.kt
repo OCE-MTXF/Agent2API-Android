@@ -53,6 +53,7 @@ import com.agent2api.service.GatewayRuntime
 import com.agent2api.service.plugin.PluginLoginCoordinator
 import com.agent2api.service.plugin.PluginAccountWriter
 import com.agent2api.service.plugin.PluginManagerInvoker
+import com.agent2api.service.plugin.PluginModelCaptcha
 import com.agent2api.service.plugin.PluginSmsLogin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +104,12 @@ fun AccountsScreen() {
         pluginProviders
             .filter { "login.sms.v1" in it.capabilities }
             .associate { it.id to it.capabilities.toSet() }
+    }
+    val modelCaptchaProviders = remember(pluginProviders) {
+        pluginProviders
+            .filter { PluginModelCaptcha.CAPABILITY in it.capabilities }
+            .map { it.id }
+            .toSet()
     }
     val providerIds = remember(configs, pluginProviders) {
         (pluginProviders.map { it.id } + configs.map { it.providerId } + BUILTIN_PROVIDER_ID).distinct()
@@ -185,6 +192,7 @@ fun AccountsScreen() {
                         version++
                     }
                 },
+                showModelCaptcha = account.provider in modelCaptchaProviders,
             )
         }
     }
@@ -432,11 +440,13 @@ private fun AccountRow(
     onProbe: suspend () -> com.agent2api.provider.ValidationResult,
     onChat: suspend (String) -> com.agent2api.provider.ValidationResult,
     onDelete: () -> Unit,
+    showModelCaptcha: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     var probing by remember { mutableStateOf(false) }
     var probe by remember { mutableStateOf<com.agent2api.provider.ValidationResult?>(null) }
     var chatOpen by remember { mutableStateOf(false) }
+    var captchaOpen by remember { mutableStateOf(false) }
     var quotaRows by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var quotaStatus by remember { mutableStateOf<String?>(null) }
     var loadingQuota by remember { mutableStateOf(false) }
@@ -487,6 +497,9 @@ private fun AccountRow(
                         }
                     },
                 ) { Text(if (loadingQuota) "查询中…" else "额度") }
+                if (showModelCaptcha) {
+                    OutlinedButton(onClick = { captchaOpen = true }) { Text("验证码") }
+                }
             }
             quotaStatus?.let { status ->
                 Text(
@@ -508,6 +521,14 @@ private fun AccountRow(
                     accountName = account.name,
                     onDismiss = { chatOpen = false },
                     onSend = onChat,
+                )
+            }
+            if (captchaOpen) {
+                ModelCaptchaDialog(
+                    providerId = account.provider,
+                    accountId = account.id,
+                    accountName = account.name,
+                    onDismiss = { captchaOpen = false },
                 )
             }
         }
