@@ -66,6 +66,8 @@ class WasmPluginSession(
     private val ids = AtomicLong()
     private val blobs = HashMap<String, Blob>()
     private var blobBytes = 0L
+    private val protocolConverters = WasmProtocolConverters()
+    private val verificationLeases = WasmVerificationLeases()
 
     /** `account.normalize` 预读的库库客户端 Cookie 库；`resource.cookie-file.take` 取过一次即作废。 */
     var cookieFile: ByteArray? = null
@@ -341,6 +343,15 @@ class WasmPluginSession(
                 if (p.isNotEmpty()) throw CodeArtsSession.CodeArtsSessionException("CodeArts 会话注销不接受参数")
                 CodeArtsSession.close(accountId)
             }
+            // protocol.convert.v1：套餐池通道（zcode 等）的请求体与 SSE 流协议转换。
+            "protocol.request" -> protocolConverters.request(p)
+            "protocol.open" -> protocolConverters.open(p)
+            "protocol.push" -> protocolConverters.push(p)
+            "protocol.close" -> protocolConverters.close(p)
+            // verification.account.v1 / verification.claim.v1：领取验证租约的打开、轮询与关闭。
+            "verification.lease.open" -> verificationLeases.open(verificationTtl(p))
+            "verification.lease.check" -> verificationLeases.check(verificationRequestId(p))
+            "verification.lease.close" -> verificationLeases.close(verificationRequestId(p))
             // crypto.monkeycode-cap.v1：MonkeyCode 官方计算验证（签到 PoW，与桌面端 monkeycode_cap.rs 一致）。
             "crypto.monkeycode.cap.solve" -> try {
                 MonkeycodeCap.solve(providerId, p)
@@ -356,6 +367,13 @@ class WasmPluginSession(
             throw CodeArtsLogin.CodeArtsLoginException("CodeArts 登录流程只对该插件开放")
         }
     }
+
+    private fun verificationTtl(p: JsonObject): Long = p.long("ttlMs")
+        ?: throw PluginCallException(WireError("验证租约参数无效", code = "bad_params"))
+
+    private fun verificationRequestId(p: JsonObject): String =
+        p.string("requestId")?.takeIf { it.isNotEmpty() && it.length <= 128 }
+            ?: throw PluginCallException(WireError("验证租约参数无效", code = "bad_params"))
 
     private inline fun <T> codeArtsLogin(block: () -> T): T = try {
         block()

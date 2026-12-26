@@ -116,6 +116,10 @@ val HOST_CAPABILITIES: Set<String> = setOf(
     // MonkeyCode 官方计算验证（签到/领取奖励的 PoW）：纯算法能力，安卓端逐行复刻桌面端
     // `monkeycode_cap.rs`（见 MonkeycodeCap）。
     "crypto.monkeycode-cap.v1",
+    // 账号领取验证：zcode 插件用 `verification.lease.*` 租约登记（见 WasmVerificationLeases）。
+    // `protocol.convert.v1` 的实现见 WasmProtocolConverters（chat→anthropic 请求、anthropic SSE→chat SSE）。
+    "verification.account.v1",
+    "verification.claim.v1",
     // 兼容占位：MonkeyCode 托管任务服务在桌面端也未向插件开放执行 ABI（`managed_task.rs` 头注释），
     // 安卓端只登记能力名让插件通过加载协商；真正调用 managed_task.* 会得到 unsupported。
     "http.managed-task.v1",
