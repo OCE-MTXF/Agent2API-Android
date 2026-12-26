@@ -50,7 +50,7 @@ gradle :app:assembleDebug
 | Google Gemini | `GET /v1beta/models`、`GET /v1beta/models/{model}`、`POST /v1beta/models/{model}:generateContent`、`POST /v1beta/models/{model}:streamGenerateContent`、`POST /v1beta/models/{model}:countTokens` | Gemini 原生入口：`contents`/`systemInstruction`/`functionCall`/`inlineData` 与 OpenAI 口径互转，错误统一 `{error:{code,message,status}}` 信封；Key 支持 `?key=` 或 `x-goog-api-key`（不区分大小写）；流式入口默认输出 JSON 数组流，带 `?alt=sse` 时输出 SSE（每帧 `data: <json>`，无 `event:` 行） |
 | 健康检查 | `GET /health` | 免鉴权 |
 | Ollama 探针 | `GET /api/version`、`GET /api/tags`、`GET /api/ps`、`POST /api/show` | 免鉴权只读，带 Key 时按模型名单过滤 |
-| Ollama 对话 | `POST /api/chat` | 请求转 OpenAI 口径复用主链路；`stream` 缺省为 true，流式回 NDJSON |
+| Ollama 对话 / 补全 | `POST /api/chat`、`POST /api/generate` | 请求转 OpenAI 口径复用主链路；`stream` 缺省为 true，流式回 NDJSON；`generate` 的 `format`（`json` / JSON Schema）映射为 `response_format` |
 
 鉴权支持 `Authorization: Bearer <key>`、`x-api-key` 与 `?key=`，与桌面版一致。
 `POST /openai/v1/chat/completions` 与 `/v1/chat/completions` 等价（部分客户端固定用前者）。

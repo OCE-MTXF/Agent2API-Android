@@ -69,6 +69,8 @@ fun Application.gatewayModule(deps: GatewayDeps, config: ServerConfig) {
         post("/api/show") { ollama.show(call) }
         // Ollama 原生对话：请求转 OpenAI 口径复用主链路，响应回 Ollama 形状（stream 缺省为 true）。
         post("/api/chat") { ollama.chat(call) }
+        // Ollama 单轮补全：同样转 OpenAI Chat 口径后走主链路。
+        post("/api/generate") { ollama.generate(call) }
 
         post("/v1/chat/completions") { chats.chat(call, ClientProtocol.CHAT) }
         post("/openai/v1/chat/completions") { chats.chat(call, ClientProtocol.CHAT) }
