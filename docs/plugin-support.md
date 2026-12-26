@@ -12,7 +12,7 @@
 
 > `crypto.monkeycode-cap.v1` 已按桌面 `plugin_host/wasm/monkeycode_cap.rs` 的算法真实实现（`MonkeycodeCap`：FNV-1a + xorshift32 生成 salt/target、SHA-256 搜索 nonce、最多 2 路并发、60 秒预算与取消标记），`monkeycode` / `monkeycode-intl` 因此能完成聊天前的计算验证。`http.managed-task.v1` 只是**兼容占位**（桌面端同样未开放 `managed_task` 执行 ABI，插件的聊天流走自身 `http.*` 与 `stream.*`，不依赖托管任务）；若插件真的发起托管任务调用，宿主会返回明确的不可用提示。
 
-> 宿主 ABI 已对齐桌面 3.6.11 的现役方法名：`random.bytes`（`random.v1`，1–256 字节、标准 Base64）、`account.update`（`accounts.cas.v1` 的期望值 CAS 写回：`expect` 与当前凭据不一致返回 `{updated:false}` 而非报错，支持对象与旧版 JSON 字符串两种形态，写入新凭据并同步 `public.name`）、`ledger.get` / `ledger.put`（`accounts.cas.v1`，kind 名 1–80 字符、value ≤64 KiB）。旧版 `store.*` 方法名仍保留兼容。依赖随机字节做指纹、或需要自行续期写回凭据的插件不必再因宿主缺方法失败。
+> 宿主 ABI 已对齐桌面 3.6.11 的现役方法名：`random.bytes`（`random.v1`，1–256 字节、标准 Base64）、`account.update`（`accounts.cas.v1` 的期望值 CAS 写回：`expect` 与当前凭据不一致返回 `{updated:false}` 而非报错，支持对象与旧版 JSON 字符串两种形态，写入新凭据并同步 `public.name`；写入前按桌面 `public_view.rs` 校验公开视图——凭据/令牌字段只允许布尔存在性、非负时间戳、≤6 位尾号，公开字段不得夹带令牌原文，否则报「插件公开视图包含受保护内容或字段类型无效」）、`ledger.get` / `ledger.put`（`accounts.cas.v1`，kind 名 1–80 字符、value ≤64 KiB）。`settings.get` / `settings.set` 的 key 须非空且 ≤128 字符（「插件设置名称无效」）；`session.*` 的 id 须非空且 ≤256 字符，`session.put` 的 value 序列化后 ≤64 KiB（「插件临时会话超过限额」），`ttl_ms` 缺省 5 分钟并夹在 1 秒–15 分钟。旧版 `store.*` 方法名仍保留兼容。依赖随机字节做指纹、或需要自行续期写回凭据的插件不必再因宿主缺方法失败。
 
 > `login.interaction.v1` 已接通：账号对话框里的「插件登录」会走 `PluginLoginFlow`（宿主生成流程标识 → 插件返回授权地址与轮询间隔 → 系统浏览器授权 → 轮询取回凭据写入账号）。
 

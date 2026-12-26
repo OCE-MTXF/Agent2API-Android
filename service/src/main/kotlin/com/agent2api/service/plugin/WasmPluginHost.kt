@@ -118,9 +118,12 @@ class WasmPluginSession(
             }
             "account.update" -> updateAccount(p)
             "random.bytes" -> JsonPrimitive(randomBytesOrThrow(p))
-            "settings.get" -> JsonPrimitive(setting(settingsKey(p.string("key") ?: "")) ?: "")
+            "settings.get" -> {
+                val key = settingsKeyOrThrow(p)
+                JsonPrimitive(setting(settingsKey(key)) ?: "")
+            }
             "settings.set" -> {
-                putSetting(settingsKey(p.string("key") ?: ""), (p["value"] ?: JsonNull).toString())
+                putSetting(settingsKey(settingsKeyOrThrow(p)), (p["value"] ?: JsonNull).toString())
                 JsonNull
             }
             "catalog.get" ->
@@ -138,17 +141,21 @@ class WasmPluginSession(
                 locks.remove(p.string("id").orEmpty())
                 JsonNull
             }
-            "session.get" -> sessions[p.string("id") ?: ""]?.let { (value, expireAt) ->
-                if (expireAt > 0 && expireAt < System.currentTimeMillis()) null else value
+            "session.get" -> sessions[sessionIdOrThrow(p)]?.let { (value, expireAt) ->
+                if (expireAt < System.currentTimeMillis()) null else value
             } ?: JsonNull
             "session.put" -> {
-                val id = p.string("id") ?: ""
-                val ttl = p.long("ttl_ms") ?: 0L
-                sessions[id] = (p["value"] ?: JsonNull) to if (ttl > 0) System.currentTimeMillis() + ttl else 0L
+                val id = sessionIdOrThrow(p)
+                val value = p["value"] ?: JsonNull
+                if (WasmHostAbi.sessionValueTooLarge(value)) {
+                    throw PluginCallException(WireError("插件临时会话超过限额"))
+                }
+                val ttl = WasmHostAbi.sessionTtl(p.long("ttl_ms"))
+                sessions[id] = value to System.currentTimeMillis() + ttl
                 JsonNull
             }
             "session.remove" -> {
-                sessions.remove(p.string("id").orEmpty())
+                sessions.remove(sessionIdOrThrow(p))
                 JsonNull
             }
             // 与桌面端 state.rs 对齐：登录流程用它在 start 与 poll 之间传递快照。
@@ -488,6 +495,9 @@ class WasmPluginSession(
         if (secret == null || view == null || expect == null) {
             throw PluginCallException(WireError("账号写入必须包含凭据原值、新值和公开视图"))
         }
+        WasmHostAbi.publicViewProblem(view, secret)?.let {
+            throw PluginCallException(WireError(it))
+        }
         val current = storage.getAccount(accountId) ?: account
         val currentSecret = current?.credentials ?: JsonObject(emptyMap())
         if (currentSecret != expect) {
@@ -506,6 +516,18 @@ class WasmPluginSession(
     private fun ledgerKey(kind: String) = "plugin.ledger.$providerId.$accountId.$kind"
 
     private fun settingsKey(key: String) = "plugin.setting.$providerId.$key"
+
+    private fun settingsKeyOrThrow(p: JsonObject): String {
+        val key = p.string("key") ?: ""
+        WasmHostAbi.settingsKeyProblem(key)?.let { throw PluginCallException(WireError(it)) }
+        return key
+    }
+
+    private fun sessionIdOrThrow(p: JsonObject): String {
+        val id = p.string("id") ?: ""
+        WasmHostAbi.sessionIdProblem(id)?.let { throw PluginCallException(WireError(it)) }
+        return id
+    }
 
     /** 登录域按「提供商」隔离（安卓同一时刻只跑一条登录流程），会话域按会话标识隔离。 */
     private fun stateNamespace(p: JsonObject): String = when (p.string("scope")) {
