@@ -51,6 +51,7 @@ gradle :app:assembleDebug
 | 健康检查 | `GET /health` | 免鉴权 |
 | Ollama 探针 | `GET /api/version`、`GET /api/tags`、`GET /api/ps`、`POST /api/show` | 免鉴权只读，带 Key 时按模型名单过滤 |
 | Ollama 对话 / 补全 | `POST /api/chat`、`POST /api/generate` | 请求转 OpenAI 口径复用主链路；`stream` 缺省为 true，流式回 NDJSON；`generate` 的 `format`（`json` / JSON Schema）映射为 `response_format` |
+| Ollama 嵌入 | `POST /api/embed`、`POST /api/embeddings` | 请求转 OpenAI `/v1/embeddings` 口径后复用嵌入链路（同样走账号池、冷却与用量统计）；`/api/embed` 返回 `{model, embeddings}` 并按 `index` 排序、附带 `prompt_eval_count`，`/api/embeddings` 为旧版单条 `{model, embedding}` |
 
 鉴权支持 `Authorization: Bearer <key>`、`x-api-key` 与 `?key=`，与桌面版一致。
 `POST /openai/v1/chat/completions` 与 `/v1/chat/completions` 等价（部分客户端固定用前者）。
