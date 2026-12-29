@@ -65,11 +65,10 @@ data class ResolvedModel(val model: String, val targets: List<RouteTarget>)
 fun checkModelScope(model: String, scopeModels: List<String>?): GatewayError? {
     if (scopeModels == null) return null
     if (scopeModels.contains(model)) return null
-    return if (scopeModels.isEmpty()) {
-        GatewayError(404, "模型 '$model' 不可用：已被这把网关 Key 的模型名单限制", code = "model_not_found")
-    } else {
-        GatewayError(404, "模型 '$model' 不可用：不在这把网关 Key 的允许访问范围内", code = "model_not_found")
-    }
+    // 上游 `api/pipeline.rs:445-452`：模型名单未命中一律报“已被这把网关 Key 的模型名单限制”；
+    // “不在这把网关 Key 的允许访问范围内”只用于路由组名单限制（restricts_routing_groups），
+    // 旧 `scopeModels` 字段不承载该维度。空列表是旧语义的“什么都不许”，同样走名单限制文案。
+    return GatewayError.modelNotAllowed(model)
 }
 
 /** 请求日志/统计的一条记录（字段对齐源 `request_stats::record`）。 */
@@ -87,10 +86,16 @@ data class RequestStat(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val totalTokens: Int = 0,
+    /** 缓存读取（命中）tokens；命中率 = cacheReadTokens / promptTokens。 */
+    val cacheReadTokens: Int = 0,
+    /** 缓存写入 tokens，不计入命中率。 */
+    val cacheCreationTokens: Int = 0,
     val durationMs: Long = 0,
     val errorType: String? = null,
     val errorMessage: String? = null,
     val attempts: Int = 1,
+    val apiKeyId: Long = 0,
+    val apiKeyName: String = "",
 ) {
     /** 源 `request_stats` 对模型名统一截到 256 字符。 */
     fun normalized(): RequestStat = copy(model = model.take(256), errorMessage = errorMessage?.take(500))

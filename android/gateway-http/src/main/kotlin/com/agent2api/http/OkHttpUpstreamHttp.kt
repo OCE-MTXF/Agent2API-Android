@@ -35,7 +35,11 @@ class OkHttpUpstreamHttp(
                 .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
                 ?.toMediaType()
                 ?: "application/json".toMediaType()
-            builder.method(method, (body ?: "").toRequestBody(mediaType))
+            val bytes = request.bodyBytes
+            builder.method(
+                method,
+                if (bytes != null) bytes.toRequestBody(mediaType) else (body ?: "").toRequestBody(mediaType),
+            )
         }
         val call = client.newCall(builder.build())
         val response = call.execute()
@@ -66,12 +70,15 @@ class OkHttpUpstreamHttp(
     }
 
     companion object {
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(300, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
+        fun defaultClient(proxy: UpstreamProxy? = null): OkHttpClient {
+            val builder = OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(300, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+            proxy?.applyTo(builder)
+            return builder.build()
+        }
     }
 }
 
@@ -79,4 +86,5 @@ class OkHttpUpstreamHttp(
  * 工厂函数：让不直接依赖 OkHttp 的模块（如 Android 端）也能拿到默认实现，
  * 而不必在调用处暴露 `okhttp3.OkHttpClient` 类型。
  */
-fun defaultUpstreamHttp(): UpstreamHttp = OkHttpUpstreamHttp()
+fun defaultUpstreamHttp(proxy: UpstreamProxy? = null): UpstreamHttp =
+    OkHttpUpstreamHttp(client = OkHttpUpstreamHttp.defaultClient(proxy))

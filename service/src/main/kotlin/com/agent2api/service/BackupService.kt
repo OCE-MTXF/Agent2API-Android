@@ -23,6 +23,13 @@ object BackupService {
     const val FORMAT = "agent2api.backup"
     const val VERSION = 1
 
+    /**
+     * 备份 JSON 的字符上限（8 MiB，UTF-16 计）：与上游 `MAX_BACKUP_BYTES`（2 GiB 整库 SQL）
+     * 同一意图——拒收超大文件，避免把任意大小文本交给 `Json.parseToJsonElement`。Android 备份
+     * 只含账号/Key/Provider/绑定/少量设置，正常备份远小于此值。
+     */
+    const val MAX_BACKUP_CHARS = 8 * 1024 * 1024
+
     /** 会被备份的设置项（端口 / 局域网开关等本机相关项不跨设备复制）。 */
     private val BACKUP_SETTINGS = listOf(
         GatewaySettingKeys.LOG_RETENTION_DAYS,
@@ -135,9 +142,24 @@ object BackupService {
     }
 
     fun parse(text: String): Backup {
+        if (text.length > MAX_BACKUP_CHARS) {
+            throw IllegalArgumentException("备份文件过大（超过 8 MiB 上限）")
+        }
         val root = runCatching { Json.parseToJsonElement(text).jsonObject }
             .getOrElse { throw IllegalArgumentException("备份文件不是有效 JSON") }
         if (root.str("format") != FORMAT) throw IllegalArgumentException("不是 Agent2API 配置备份")
+        // 上游恢复端拒绝 schema 高于当前应用的备份（"备份来自更新版本的应用…请先升级本应用"）；
+        // 旧备份缺 version 字段时按 v1 处理（早期导出/测试夹具兼容）。
+        val rawVersion = root["version"]
+        val version = if (rawVersion == null) {
+            VERSION
+        } else {
+            (rawVersion as? JsonPrimitive)?.content?.toIntOrNull() ?: throw IllegalArgumentException("备份版本号不合法")
+        }
+        if (version < 1) throw IllegalArgumentException("备份版本号不合法")
+        if (version > VERSION) {
+            throw IllegalArgumentException("备份来自更新版本的 Agent2API（版本 $version > 当前 $VERSION），请先升级本应用")
+        }
 
         val accounts = root["accounts"].rows().map { row ->
             BackupAccount(
@@ -190,23 +212,19 @@ object BackupService {
 
     suspend fun applyBackup(storage: GatewayStorage, backup: Backup): RestoreReport {
         storage.refresh()
-        var skipped = 0
-        val existingAccounts = storage.listAccounts().map { "${it.provider}\u0000${it.name}" }.toSet()
-        var accounts = 0
-        for (account in backup.accounts) {
-            if ("${account.provider}\u0000${account.name}" in existingAccounts) {
-                skipped++
-            } else {
-                storage.addAccount(
-                    provider = account.provider,
-                    name = account.name.ifBlank { account.provider },
-                    credentials = account.credentials,
-                    priority = account.priority,
-                    enabled = account.enabled,
-                )
-                accounts++
-            }
+        val existingAccounts = storage.listAccounts().map { "${it.provider}\u0000${it.name}" to it.priority }
+        val accountPlan = planAccountImport(backup.accounts, existingAccounts)
+        var skipped = accountPlan.skipped
+        for (entry in accountPlan.toAdd) {
+            storage.addAccount(
+                provider = entry.account.provider,
+                name = entry.name,
+                credentials = entry.account.credentials,
+                priority = entry.priority,
+                enabled = entry.account.enabled,
+            )
         }
+        val accounts = accountPlan.toAdd.size
 
         val existingKeys = storage.listApiKeys().map { it.key }.toSet()
         var keys = 0
@@ -247,4 +265,59 @@ object BackupService {
 
     private fun JsonElement?.rows(): List<JsonObject> =
         (this as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+}
+
+/** 一条待写入的账号：`name` 已按「空名用 provider」归一，`priority` 已避开唯一索引冲突。 */
+internal data class AccountPlan(
+    val account: BackupService.BackupAccount,
+    val name: String,
+    val priority: Int,
+)
+
+internal data class AccountImportPlan(
+    val toAdd: List<AccountPlan>,
+    val skipped: Int,
+)
+
+/**
+ * 规划账号合并导入（纯函数，便于单测）：
+ * - 按「provider + 规范化后名称」跳过已存在/同批次重复的账号（计入 skipped）；
+ * - 目标优先级已被占用（`accounts.priority` 有唯一索引且插入策略为 ABORT）时，改用当前最大优先级之后的
+ *   第一个空位，而不是让 SQLiteConstraintException 在恢复中途抛出、留下半截导入；
+ * - 未冲突的账号保留备份里的优先级，维持用户原有排序。
+ *
+ * @param existing 现有账号的 `"provider\u0000name" to priority` 列表。
+ */
+internal fun planAccountImport(
+    accounts: List<BackupService.BackupAccount>,
+    existing: List<Pair<String, Int>>,
+): AccountImportPlan {
+    val knownKeys = HashSet<String>(existing.size)
+    val usedPriorities = HashSet<Int>(existing.size)
+    for ((key, priority) in existing) {
+        knownKeys += key
+        usedPriorities += priority
+    }
+    val plans = ArrayList<AccountPlan>(accounts.size)
+    var skipped = 0
+    var nextPriority = usedPriorities.maxOrNull() ?: 0
+    for (account in accounts) {
+        val name = account.name.ifBlank { account.provider }
+        val key = "${account.provider}\u0000$name"
+        if (!knownKeys.add(key)) {
+            skipped++
+            continue
+        }
+        val priority = if (account.priority in usedPriorities) {
+            do {
+                nextPriority = if (nextPriority == Int.MAX_VALUE) Int.MIN_VALUE else nextPriority + 1
+            } while (nextPriority in usedPriorities)
+            nextPriority
+        } else {
+            account.priority
+        }
+        usedPriorities += priority
+        plans += AccountPlan(account = account, name = name, priority = priority)
+    }
+    return AccountImportPlan(toAdd = plans, skipped = skipped)
 }

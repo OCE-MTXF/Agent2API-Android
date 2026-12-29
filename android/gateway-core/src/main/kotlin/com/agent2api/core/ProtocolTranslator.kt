@@ -77,7 +77,13 @@ object ProtocolTranslator {
         body["parallel_tool_calls"]?.let { out["parallel_tool_calls"] = it }
         body["user"]?.let { out["user"] = it }
         body.long("max_output_tokens")?.let { out["max_tokens"] = JsonPrimitive(it) }
-        body.obj("reasoning")?.str("effort")?.let { out["reasoning_effort"] = JsonPrimitive(it) }
+        // 思考档位大小写不敏感（源 responses.rs::chat_from_responses，#1099）：trim + 小写。
+        body.obj("reasoning")?.get("effort")?.let { effort ->
+            if (effort is JsonPrimitive && effort.isString) {
+                val normalized = effort.content.trim().lowercase()
+                if (normalized.isNotEmpty()) out["reasoning_effort"] = JsonPrimitive(normalized)
+            }
+        }
         body.str("text_format")?.let { out["response_format"] = JsonPrimitive(it) }
         body.obj("text")?.obj("format")?.let { format -> out["response_format"] = responsesFormatToChat(format) }
 
@@ -147,6 +153,31 @@ object ProtocolTranslator {
                     continue
                 }
                 type == "reasoning" -> continue
+                // Codex 多智能体上下文项（源 responses.rs::push_input_item "agent_message"，#945）：
+                // 保留可读文本与图片内容，丢弃 encrypted_content 等不透明载荷；只有真正产出消息才结束本轮。
+                type == "agent_message" -> {
+                    val raw = obj["content"] ?: obj["message"] ?: obj["text"]
+                    val source = if (raw is JsonObject) JsonArray(listOf(raw)) else raw
+                    val content = responsesContentToChat(source)
+                    if (content != null && (chatContentHasText(content) || chatContentIsStructured(content))) {
+                        flushToolCalls()
+                        out.add(buildJsonObject {
+                            put("role", "user")
+                            put("content", content)
+                        })
+                    } else if (obj["encrypted_content"] != null || contentContainsEncrypted(raw)) {
+                        // 仅包含加密上下文，转 Chat 上游时跳过且不结束本轮。
+                    }
+                    continue
+                }
+                type == "input_text" || type == "text" -> {
+                    flushToolCalls()
+                    out.add(buildJsonObject {
+                        put("role", "user")
+                        put("content", obj.str("text") ?: "")
+                    })
+                    continue
+                }
             }
             flushToolCalls()
             val role = when (val r = obj.str("role")) {
@@ -164,6 +195,24 @@ object ProtocolTranslator {
         }
         flushToolCalls()
         return out
+    }
+
+    private fun chatContentHasText(content: JsonElement): Boolean = when (content) {
+        is JsonPrimitive -> content.isString && content.content.isNotEmpty()
+        is JsonArray -> content.any { part ->
+            part is JsonObject && part.str("type") == "text" && !(part.str("text") ?: "").isEmpty()
+        }
+        else -> false
+    }
+
+    private fun chatContentIsStructured(content: JsonElement): Boolean =
+        content is JsonArray && content.any { it is JsonObject && it.str("type") != "text" }
+
+    private fun contentContainsEncrypted(content: JsonElement?): Boolean = when (content) {
+        is JsonArray -> content.any { contentContainsEncrypted(it) }
+        is JsonObject -> (content.str("type")?.equals("encrypted_content", ignoreCase = true) == true) ||
+            (content.containsKey("content") && contentContainsEncrypted(content["content"]))
+        else -> false
     }
 
     private fun responsesContentToChat(content: JsonElement?): JsonElement? = when (content) {

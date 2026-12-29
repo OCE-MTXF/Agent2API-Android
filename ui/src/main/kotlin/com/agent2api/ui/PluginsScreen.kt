@@ -61,6 +61,7 @@ fun PluginsScreen() {
     var catalog by remember { mutableStateOf<List<PluginReleaseCatalog.WasmAsset>>(emptyList()) }
     var updates by remember { mutableStateOf<Map<String, PluginReleaseCatalog.WasmAsset>>(emptyMap()) }
     var updateBusy by remember { mutableStateOf(false) }
+    var pendingRemove by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(version) { manager.scan() }
 
@@ -69,20 +70,22 @@ fun PluginsScreen() {
         scope.launch {
             busy = true
             message = null
+            var temp: File? = null
             try {
-                val temp = File(context.cacheDir, "plugin-pick-${System.currentTimeMillis()}.zip")
+                val picked = File(context.cacheDir, "plugin-pick-${System.currentTimeMillis()}.zip")
+                temp = picked
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { input ->
-                        temp.outputStream().use { output -> input.copyTo(output) }
+                        picked.outputStream().use { output -> input.copyTo(output) }
                     }
                 }
-                val manifest = manager.install(temp)
-                temp.delete()
+                val manifest = manager.install(picked)
                 message = "已安装 ${manifest.name}（${manifest.providerCount} 个提供商）"
                 version += 1
             } catch (error: Exception) {
                 message = "安装失败：${error.message ?: error.javaClass.simpleName}"
             } finally {
+                temp?.delete()
                 busy = false
             }
         }
@@ -203,12 +206,7 @@ fun PluginsScreen() {
                                 }
                             }) { Text("更新 v${asset.version}") }
                         }
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                manager.removePack(packId)
-                                version += 1
-                            }
-                        }) { Text("删除") }
+                        OutlinedButton(onClick = { pendingRemove = packId }) { Text("删除") }
                     }
                 },
             ) {
@@ -347,6 +345,34 @@ fun PluginsScreen() {
             confirmButton = {
                 TextButton(onClick = { catalogOpen = false }, enabled = !busy) { Text("关闭") }
             },
+        )
+    }
+
+    pendingRemove?.let { packId ->
+        val group = packs[packId]
+        AlertDialog(
+            onDismissRequest = { pendingRemove = null },
+            title = { Text("删除插件包") },
+            text = {
+                Text(
+                    "确定删除「${group?.firstOrNull()?.packName ?: packId}」及其 ${group?.size ?: 0} 个提供商？"
+                        + "使用这些提供商的账号将无法再发起请求。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRemove = null
+                    scope.launch {
+                        runCatching { manager.removePack(packId) }
+                            .onSuccess {
+                                message = "已删除 $packId"
+                                version += 1
+                            }
+                            .onFailure { message = "删除失败：${it.message ?: it.javaClass.simpleName}" }
+                    }
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { pendingRemove = null }) { Text("取消") } },
         )
     }
 }

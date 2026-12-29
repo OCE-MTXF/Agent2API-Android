@@ -11,6 +11,7 @@ import com.agent2api.provider.ProviderCredentials
 import com.agent2api.provider.ProviderCategory
 import com.agent2api.provider.ProviderId
 import com.agent2api.provider.ProviderMetadata
+import com.agent2api.provider.ProviderUsage
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import kotlinx.coroutines.flow.toList
@@ -247,5 +248,27 @@ class GatewayPipelineTest {
         assertEquals("from-second", (outcome as ChatOutcome.NonStream).response.content)
         assertEquals("second", tracker.provider)
         assertTrue(openai.calls.isEmpty())
+    }
+
+    /** 上游返回的缓存读数要原样透传到管线结果。 */
+    @Test
+    fun cacheUsagePropagatesIntoOutcome() = runTest {
+        val provider = FakeProvider().apply {
+            chatUsage = ProviderUsage(
+                promptTokens = 100,
+                completionTokens = 5,
+                totalTokens = 105,
+                cacheReadTokens = 80,
+                cacheCreationTokens = 20,
+            )
+        }
+        val deps = testDeps(provider = provider, nowMs = now)
+
+        val resolvedModel = deps.catalogProvider.current().resolve("gpt-test")
+        val outcome = pipeline(deps).forward(request(), resolvedModel, "a2a_t", now, AttemptTracker()) as ChatOutcome.NonStream
+
+        assertEquals(100, outcome.response.usage!!.promptTokens)
+        assertEquals(80, outcome.response.usage!!.cacheReadTokens)
+        assertEquals(20, outcome.response.usage!!.cacheCreationTokens)
     }
 }

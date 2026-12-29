@@ -9,6 +9,9 @@ object GatewaySettingKeys {
     const val LOG_RETENTION_DAYS = "logs.retentionDays"
     const val DEFAULT_MODEL = "defaultModel"
 
+    /** 上游出口代理（`http://…` / `socks5://…`）；空白表示跟随系统默认出口。 */
+    const val UPSTREAM_PROXY_URL = "upstream.proxyUrl"
+
     // 云端统计上报（可选）：不配置时统计只留在本地 Room。
     const val CLOUD_REPORT_ENABLED = "cloud.reportEnabled"
     const val CLOUD_REPORT_URL = "cloud.reportUrl"

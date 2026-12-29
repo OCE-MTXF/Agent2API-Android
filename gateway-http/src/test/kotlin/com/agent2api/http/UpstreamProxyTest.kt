@@ -105,4 +105,25 @@ class UpstreamProxyTest {
         val socksClient = plain.applyTo(OkHttpClient.Builder()).build()
         assertEquals(Proxy.Type.SOCKS, socksClient.proxy!!.type())
     }
+
+    @Test
+    fun ipv6ProxyHostIsStoredWithoutBracketsAndDescribedWithBrackets() {
+        val http = UpstreamProxy.parse("http://[2001:db8::1]:7890")!!
+        assertEquals(Proxy.Type.HTTP, http.type)
+        assertEquals("2001:db8::1", http.address.hostString)
+        assertEquals(7890, http.address.port)
+        assertEquals("http://[2001:db8::1]:7890", http.describe())
+
+        val socks = UpstreamProxy.parse("socks5h://[::1]:1080")!!
+        assertEquals(Proxy.Type.SOCKS, socks.type)
+        assertEquals("::1", socks.address.hostString)
+        assertTrue(socks.address.isUnresolved)
+        assertEquals("socks5://[::1]:1080", socks.describe())
+
+        val withAuth = UpstreamProxy.parse("http://alice:p%40ss@[fe80::1]:3128")!!
+        assertEquals("fe80::1", withAuth.address.hostString)
+        assertEquals("alice", withAuth.username)
+        assertEquals("p@ss", withAuth.password)
+        assertEquals("http://alice@[fe80::1]:3128", withAuth.describe())
+    }
 }

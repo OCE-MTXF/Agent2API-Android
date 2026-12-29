@@ -143,6 +143,9 @@ class ChatStreamEncoder : ClientStreamEncoder {
                 put("prompt_tokens", usage.promptTokens)
                 put("completion_tokens", usage.completionTokens)
                 put("total_tokens", usage.totalTokens)
+                if (usage.cacheReadTokens > 0) {
+                    put("prompt_tokens_details", buildJsonObject { put("cached_tokens", usage.cacheReadTokens) })
+                }
             })
         }
         return SseFrame(null, obj.toString())
@@ -387,6 +390,9 @@ class ResponsesStreamEncoder : ClientStreamEncoder {
                     put("input_tokens", u.promptTokens)
                     put("output_tokens", u.completionTokens)
                     put("total_tokens", u.totalTokens)
+                    if (u.cacheReadTokens > 0) {
+                        put("input_tokens_details", buildJsonObject { put("cached_tokens", u.cacheReadTokens) })
+                    }
                 })
             }
         }
@@ -604,7 +610,9 @@ fun mergeUsage(current: ProviderUsage?, chunk: ProviderChunk.Usage): ProviderUsa
     val prompt = chunk.promptTokens ?: current?.promptTokens ?: 0
     val completion = chunk.completionTokens ?: current?.completionTokens ?: 0
     val total = chunk.totalTokens ?: current?.totalTokens ?: (prompt + completion)
-    return ProviderUsage(prompt, completion, total)
+    val cacheRead = chunk.cacheReadTokens ?: current?.cacheReadTokens ?: 0
+    val cacheCreation = chunk.cacheCreationTokens ?: current?.cacheCreationTokens ?: 0
+    return ProviderUsage(prompt, completion, total, cacheRead, cacheCreation)
 }
 
 // ───────────────────────────── 非流式 ─────────────────────────────
@@ -661,6 +669,9 @@ object NonStreamResponses {
                     put("prompt_tokens", u.promptTokens)
                     put("completion_tokens", u.completionTokens)
                     put("total_tokens", u.totalTokens)
+                    if (u.cacheReadTokens > 0) {
+                        put("prompt_tokens_details", buildJsonObject { put("cached_tokens", u.cacheReadTokens) })
+                    }
                 })
             }
         }
@@ -762,6 +773,9 @@ object NonStreamResponses {
                     put("input_tokens", u.promptTokens)
                     put("output_tokens", u.completionTokens)
                     put("total_tokens", u.totalTokens)
+                    if (u.cacheReadTokens > 0) {
+                        put("input_tokens_details", buildJsonObject { put("cached_tokens", u.cacheReadTokens) })
+                    }
                 })
             }
         }

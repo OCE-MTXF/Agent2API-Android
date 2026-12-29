@@ -12,6 +12,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import android.content.Context
 
 /** 账号行：凭证字段整体加密为 `enc1:` 信封，库文件里不出现明文 token。 */
@@ -71,12 +73,18 @@ data class RequestLogEntity(
     val model: String,
     val provider: String,
     val accountId: Long,
+    /** 调用这把网关 Key 的 id；0 = 未知（迁移前的历史记录）。 */
+    val apiKeyId: Long = 0,
+    val apiKeyName: String = "",
     val stream: Boolean,
     val success: Boolean,
     val status: Int,
     val promptTokens: Int,
     val completionTokens: Int,
     val totalTokens: Int,
+    /** 缓存读取（命中）tokens；口径对齐桌面 `report-cache-panels.tsx`。 */
+    val cacheReadTokens: Int = 0,
+    val cacheCreationTokens: Int = 0,
     val durationMs: Long,
     val errorType: String?,
     val errorMessage: String?,
@@ -91,6 +99,8 @@ data class RequestDailyEntity(
     val promptTokens: Long,
     val completionTokens: Long,
     val totalTokens: Long,
+    val cacheReadTokens: Long = 0,
+    val cacheCreationTokens: Long = 0,
 )
 
 @Entity(tableName = "kv")
@@ -220,7 +230,7 @@ interface SettingDao {
         RequestDailyEntity::class,
         SettingEntity::class,
     ],
-    version = 1,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -238,6 +248,24 @@ abstract class AppDatabase : RoomDatabase() {
             context.applicationContext,
             AppDatabase::class.java,
             FILE_NAME,
-        ).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+
+        /** 1→2：请求日志补记录网关 Key，便于按 Key 出报表。 */
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE request_logs ADD COLUMN apiKeyId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE request_logs ADD COLUMN apiKeyName TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** 2→3：请求日志与日汇总补缓存读写 tokens，报表才能算缓存命中率。 */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE request_logs ADD COLUMN cacheReadTokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE request_logs ADD COLUMN cacheCreationTokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE request_daily ADD COLUMN cacheReadTokens INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE request_daily ADD COLUMN cacheCreationTokens INTEGER NOT NULL DEFAULT 0")
+            }
+        }
     }
 }

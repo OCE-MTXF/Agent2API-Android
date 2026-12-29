@@ -1,5 +1,6 @@
 package com.agent2api.core
 
+import com.agent2api.provider.AccountErrorSemantic
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -25,6 +26,8 @@ data class GatewayError(
     val retryAfterSeconds: Long? = null,
     val upstreamCode: Long? = null,
     val resetAt: Long? = null,
+    /** 插件/上游显式声明的账户语义；不写进客户端可见的 `payload()`（与源 `GatewayError` 一致）。 */
+    val accountSemantic: AccountErrorSemantic? = null,
 ) : Exception(message) {
 
     val isQuotaLimit: Boolean

@@ -223,9 +223,9 @@ class PluginLoginFlow(private val invoker: PluginInvoker) {
 
     private fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
 
-    private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.let {
-        if (it.isString) it.content else it.content.takeIf { _ -> true }
-    }
+    /** JSON null 必须当作「字段缺失」：否则插件回 `"error": null` 会变成用户可见的 "null"。 */
+    private fun JsonObject.string(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
 
     private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
 

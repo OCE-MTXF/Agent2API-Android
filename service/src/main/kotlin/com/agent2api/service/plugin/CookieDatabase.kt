@@ -75,6 +75,9 @@ object CookieDatabase {
         val kind = (source["kind"] as? JsonPrimitive)?.content.orEmpty()
         if (kind != "file_base64") throw CookieFileException("不支持的导入来源：$kind（只接受 file_base64）", code = "invalid")
         val encoded = (source["content"] as? JsonPrimitive)?.content.orEmpty()
+        // 先按 base64 长度上限拒掉超大字符串，避免为一个远超 32 MiB 的输入分配解码缓冲。
+        val maxEncoded = ((MAX_BYTES.toLong() + 2) / 3) * 4
+        if (encoded.length > maxEncoded) throw CookieFileException("Cookie 数据库超过 32 MiB", code = "invalid")
         val raw = try {
             Base64.getDecoder().decode(encoded)
         } catch (error: IllegalArgumentException) {

@@ -15,10 +15,11 @@ import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
-import io.ktor.utils.io.toByteArray
+import io.ktor.utils.io.readAvailable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
 
 /** SSE 帧与 JSON 响应共用的字符集与内容类型。 */
 internal val JSON_CONTENT_TYPE: ContentType = ContentType.Application.Json
@@ -86,18 +87,36 @@ fun ApplicationCall.resolveRequestId(deps: GatewayDeps): String {
 suspend fun ApplicationCall.receiveBodyText(maxBytes: Long = ServerConfig.DEFAULT_MAX_BODY_BYTES): String {
     val declared = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
     if (declared != null && declared > maxBytes) throw bodyTooLarge(maxBytes)
-    val bytes = receiveChannel().toByteArray()
-    if (bytes.size.toLong() > maxBytes) throw bodyTooLarge(maxBytes)
-    return bytes.toString(Charsets.UTF_8)
+    return receiveBoundedBody(maxBytes).toString(Charsets.UTF_8)
 }
 
 /** 读取原始请求体字节（multipart 等二进制入口用；上限检查口径同 [receiveBodyText]）。 */
 suspend fun ApplicationCall.receiveBodyBytes(maxBytes: Long = ServerConfig.DEFAULT_MAX_BODY_BYTES): ByteArray {
     val declared = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
     if (declared != null && declared > maxBytes) throw bodyTooLarge(maxBytes)
-    val bytes = receiveChannel().toByteArray()
-    if (bytes.size.toLong() > maxBytes) throw bodyTooLarge(maxBytes)
-    return bytes
+    return receiveBoundedBody(maxBytes)
+}
+
+/**
+ * 边读边计数地接收请求体，超过 [maxBytes] 立刻 413。
+ *
+ * 分块传输（chunked，没有 `Content-Length`）时旧实现先把整个体读进内存再校验，
+ * 超大 chunked 体在 Android 上会先 OOM 再「拒绝」；这里每读一块就累计检查。
+ */
+private suspend fun ApplicationCall.receiveBoundedBody(maxBytes: Long): ByteArray {
+    val channel = receiveChannel()
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val read = channel.readAvailable(buffer, 0, buffer.size)
+        if (read == -1) break
+        if (read == 0) continue
+        total += read
+        if (total > maxBytes) throw bodyTooLarge(maxBytes)
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
 }
 
 private fun bodyTooLarge(maxBytes: Long): GatewayError =

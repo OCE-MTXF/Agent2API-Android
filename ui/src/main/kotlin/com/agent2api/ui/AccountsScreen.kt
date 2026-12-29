@@ -351,6 +351,7 @@ private fun ProviderDialog(
     }
     var protocol by remember { mutableStateOf(config?.settingString("upstreamProtocol") ?: "openai") }
     var enabled by remember { mutableStateOf(config?.enabled ?: true) }
+    val speechProtocol = protocol == "tts" || protocol == "gemini_tts"
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -375,7 +376,12 @@ private fun ProviderDialog(
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
-                    label = { Text("Base URL（留空用 ${OpenAiCompatProvider.DEFAULT_BASE_URL}）") },
+                    label = {
+                        Text(
+                            if (speechProtocol) "Base URL（语音协议必填：TTS 填到 /v1，Gemini 填服务根地址）"
+                            else "Base URL（留空用 ${OpenAiCompatProvider.DEFAULT_BASE_URL}）",
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -421,6 +427,18 @@ private fun ProviderDialog(
                         selected = protocol == "systemone",
                         onClick = { protocol = "systemone" },
                         label = { Text("System One 兼容") },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = protocol == "tts",
+                        onClick = { protocol = "tts" },
+                        label = { Text("TTS 透传") },
+                    )
+                    FilterChip(
+                        selected = protocol == "gemini_tts",
+                        onClick = { protocol = "gemini_tts" },
+                        label = { Text("Gemini TTS") },
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {

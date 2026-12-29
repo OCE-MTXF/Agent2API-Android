@@ -20,8 +20,18 @@ import kotlinx.serialization.json.put
  */
 class PluginSmsLogin(private val invoker: PluginInvoker) {
 
-    /** 短信登录目标：插件提供商的某个登录方法（默认 0）。 */
-    data class Target(val providerId: String, val methodIndex: Long = 0L)
+    /**
+     * 短信登录目标：插件提供商的某个登录方法（默认 0）。
+     *
+     * `capabilities` 用来按桌面端 `host.rs` 的规则校验插件下发的人机验证 challenge：
+     * alicom4 需要声明过 `login.sms.alicom4.v1` 或 `login.captcha.alicom4.v1`，
+     * 阿里云滑块需要 `login.captcha.aliyun.v1`，极验需要 `login.captcha.geetest.v1`。
+     */
+    data class Target(
+        val providerId: String,
+        val methodIndex: Long = 0L,
+        val capabilities: Set<String> = emptySet(),
+    )
 
     sealed interface Result {
         /** 验证码已发出。 */
@@ -89,23 +99,43 @@ class PluginSmsLogin(private val invoker: PluginInvoker) {
             return Result.Failed(error.message ?: "插件调用失败")
         }
         val obj = reply as? JsonObject ?: return Result.Failed("插件返回的短信登录结果无效")
-        val status = (obj["status"] as? JsonPrimitive)?.content?.lowercase()
+        val status = (obj["status"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.lowercase()
         obj.objectOrNull("account")?.let { return Result.Done(it) }
         obj.objectOrNull("session")?.let { return Result.Done(it) }
         if (status == "failed" || status == "error") {
             return Result.Failed(obj.string("message") ?: "短信登录失败")
         }
         obj.string("error")?.let { return Result.Failed(it) }
-        if (status == "captcha") {
-            return Result.Challenge(obj["captcha"] ?: obj)
-        }
+        if (status == "captcha") return challenge(target, obj)
         if (status == "sent" || action == "login.sms.send") {
             return Result.Sent(obj["ticket"] ?: JsonNull)
         }
         return Result.Failed(obj.string("message") ?: "插件没有返回登录结果")
     }
 
+    /** 按插件声明的人机验证能力校验 `status=captcha` 回包，不满足时给出明确的失败原因。 */
+    private fun challenge(target: Target, obj: JsonObject): Result {
+        val payload = obj["challenge"] ?: obj["captcha"] ?: obj
+        val type = ((payload as? JsonObject)?.get("type") ?: (payload as? JsonObject)?.get("engine"))
+            ?.let { (it as? JsonPrimitive)?.content }?.lowercase()
+        val allowed = when (type) {
+            "geetest" -> "login.captcha.geetest.v1" in target.capabilities
+            "alicom4" ->
+                "login.sms.alicom4.v1" in target.capabilities ||
+                    "login.captcha.alicom4.v1" in target.capabilities
+            "aliyun" -> "login.captcha.aliyun.v1" in target.capabilities
+            // 桌面端会按插件声明的 origins 打开外部验证页；安卓端没有这条外部浏览器通道。
+            "external" -> return Result.Failed("插件要求外部验证链接，安卓端暂不支持")
+            // 未知类型交给界面解析（`parseLoginCaptcha` 不认识时会提示具体错误）。
+            else -> true
+        }
+        if (!allowed) return Result.Failed("插件未声明人机验证能力，无法完成短信登录")
+        return Result.Challenge(payload)
+    }
+
     private fun JsonObject.objectOrNull(key: String): JsonObject? = this[key] as? JsonObject
 
-    private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.content
+    /** JSON null 必须当作「字段缺失」，否则 `"error": null` / `"message": null` 会显示成 "null"。 */
+    private fun JsonObject.string(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
 }

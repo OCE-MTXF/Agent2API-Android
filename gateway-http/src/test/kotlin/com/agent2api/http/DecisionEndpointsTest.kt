@@ -1,6 +1,10 @@
 package com.agent2api.http
 
+import com.agent2api.core.DecisionProtocolException
 import com.agent2api.core.InMemoryCooldownStore
+import com.agent2api.provider.DecisionRequest
+import com.agent2api.provider.ProviderAdapter
+import com.agent2api.provider.ProviderContext
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import io.ktor.client.request.header
@@ -11,6 +15,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -181,5 +186,34 @@ class DecisionEndpointsTest {
         }
 
         assertEquals(HttpStatusCode.NotImplemented, response.status)
+    }
+
+    /** 上游协议翻译失败属于请求方错误（源 `custom/forward/decisions.rs` 按 400 返回），不能落进 500 兜底。 */
+    @Test
+    fun protocolTranslationFailureReturns400Not500() = testApplication {
+        val fake = FakeProvider()
+        val provider = object : ProviderAdapter by fake {
+            override suspend fun decisions(req: DecisionRequest, ctx: ProviderContext): JsonObject {
+                throw DecisionProtocolException("OpenAI Decisions 协议暂不支持 box 题型转换，请改用 System One 协议上游模型")
+            }
+        }
+        val stats = RecordingStats()
+        application { gatewayModule(testDeps(provider = provider, stats = stats), ServerConfig()) }
+
+        val response = client.post("/v1/systemone") {
+            contentType(ContentType.Application.Json)
+            header("x-api-key", "sk-test")
+            setBody(
+                """{"model":"gpt-test","state":{"messages":[{"role":"user","content":"x"}]},""" +
+                    """"questions":{"pick":{"type":"box","instructions":"请判断"}}}""",
+            )
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body, body.contains("box"))
+        val stat = stats.stats.single()
+        assertEquals(400, stat.status)
+        assertTrue(!stat.success)
     }
 }

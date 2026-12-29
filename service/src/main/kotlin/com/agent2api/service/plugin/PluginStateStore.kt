@@ -24,9 +24,10 @@ class PluginStateStore {
 
     @Synchronized
     fun get(namespace: String, key: String, schema: Long): JsonObject {
+        if (schema <= 0) throw IllegalStateException("插件状态格式版本无效")
         purge()
         val entry = entries[id(namespace, key)]
-        if (entry == null || entry.schema != schema) {
+        if (entry == null) {
             return buildJsonObject {
                 put("revision", 0)
                 put("schema", schema)
@@ -34,11 +35,13 @@ class PluginStateStore {
                 put("compatible", true)
             }
         }
+        // 与上游 state.rs 对齐：同名条目的 schema 不同不算「没有状态」，
+        // 而是把旧条目原样交回并标记 compatible=false，由插件决定是否迁移。
         return buildJsonObject {
             put("revision", entry.revision)
             put("schema", entry.schema)
             put("value", entry.value)
-            put("compatible", true)
+            put("compatible", entry.schema == schema)
             put("expires_at", entry.expiresAt)
         }
     }
@@ -52,12 +55,16 @@ class PluginStateStore {
         value: JsonElement,
         ttlMs: Long,
     ): JsonObject {
+        if (schema <= 0) throw IllegalStateException("插件状态格式版本无效")
         purge()
         val id = id(namespace, key)
         val previous = entries[id]
         val revision = previous?.revision ?: 0L
         if (revision != expected) return buildJsonObject { put("updated", false); put("revision", revision) }
-        if (value.toString().length > 256 * 1024) throw IllegalStateException("插件临时状态超过容量限制")
+        // 限额按 UTF-8 字节数（上游用 JSON 文本的字节长度），中文/emoji 按字符数会超限落盘。
+        if (value.toString().toByteArray(Charsets.UTF_8).size > 256 * 1024) {
+            throw IllegalStateException("插件临时状态超过容量限制")
+        }
         val namespaced = entries.keys.count { it.startsWith("$namespace\u0000") }
         if (previous == null && namespaced >= 64) throw IllegalStateException("插件临时状态超过容量限制")
         val next = sequence.checkedAdd() ?: throw IllegalStateException("状态版本已耗尽")

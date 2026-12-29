@@ -10,7 +10,10 @@ import com.agent2api.http.DefaultGatewayAuthenticator
 import com.agent2api.http.GatewayDeps
 import com.agent2api.http.GatewayServer
 import com.agent2api.http.ServerConfig
+import com.agent2api.http.UpstreamProxy
 import com.agent2api.http.defaultUpstreamHttp
+import com.agent2api.service.plugin.PluginManager
+import com.agent2api.service.plugin.PluginEgress
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +69,9 @@ object GatewayRuntime {
     @Volatile
     private var storageInstance: GatewayStorage? = null
 
+    @Volatile
+    private var pluginManager: PluginManager? = null
+
     private var server: GatewayServer? = null
     private val mutex = Mutex()
 
@@ -91,6 +97,18 @@ object GatewayRuntime {
         }
     }
 
+    /** 已安装提供商插件（WASM）的管理器；首次访问时创建并扫描 `filesDir/plugins`。 */
+    fun plugins(): PluginManager {
+        pluginManager?.let { return it }
+        synchronized(this) {
+            pluginManager?.let { return it }
+            val context = appContext ?: throw IllegalStateException("GatewayRuntime.install() 尚未调用")
+            val created = PluginManager(context, storage())
+            pluginManager = created
+            return created
+        }
+    }
+
     /** 启动网关，返回实际监听端口；重复调用是幂等的。 */
     suspend fun start(config: ServerConfig, envKeys: Set<String> = emptySet()): Int = mutex.withLock {
         server?.let { return@withLock GatewayStatus.state.value.port }
@@ -98,16 +116,26 @@ object GatewayRuntime {
 
         val storage = storage()
         storage.refresh()
+        val plugins = plugins()
+        runCatching { plugins.scan() }
 
-        val http = defaultUpstreamHttp()
+        val proxyText = storage.setting(GatewaySettingKeys.UPSTREAM_PROXY_URL, "")
+        val proxy = runCatching { UpstreamProxy.parse(proxyText) }
+            .getOrElse { error ->
+                GatewayStatus.markFailed(error.message ?: "上游代理配置无效")
+                throw IllegalStateException(error.message ?: "上游代理配置无效", error)
+            }
+        PluginEgress.update(proxy)
+        val http = defaultUpstreamHttp(proxy)
         val deps = GatewayDeps(
             catalogProvider = storage,
-            providers = ConfigProviderRegistry(storage, http),
+            providers = ConfigProviderRegistry(storage, http, plugins),
             accounts = storage,
             configs = storage,
             stats = storage,
             cooldowns = InMemoryCooldownStore(),
             authenticator = DefaultGatewayAuthenticator(storage, envKeys = envKeys),
+            imageTranscoder = AndroidImageTranscoder(),
         )
 
         val created = GatewayServer(deps, config)

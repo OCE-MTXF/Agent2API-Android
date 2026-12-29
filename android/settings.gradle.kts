@@ -20,6 +20,7 @@ include(
     ":provider-api",
     ":gateway-core",
     ":provider-openai-compat",
+    ":provider-wasm",
     ":gateway-http",
     ":data",
     ":service",

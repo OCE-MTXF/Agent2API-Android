@@ -414,8 +414,11 @@ object CodeArtsLogin {
         val values = LinkedHashMap<String, String>()
         val query = url.rawQuery.orEmpty()
         for (item in query.split('&').filter { it.isNotEmpty() }) {
-            val name = URLDecoder.decode(item.substringBefore('='), "UTF-8")
-            val value = URLDecoder.decode(item.substringAfter('=', ""), "UTF-8")
+            // 非法 % 编码必须转成登录错误，不能把 IllegalArgumentException 抛给插件调用方。
+            val name = runCatching { URLDecoder.decode(item.substringBefore('='), "UTF-8") }
+                .getOrElse { invalid() }
+            val value = runCatching { URLDecoder.decode(item.substringAfter('=', ""), "UTF-8") }
+                .getOrElse { invalid() }
             if (values.size >= 32 || name.length > 128 || value.length > 8192) invalid()
             if (name.any { it.code < 0x20 } || value.any { it.code < 0x20 }) invalid()
             if (values.put(name, value) != null) invalid()
@@ -447,7 +450,10 @@ object CodeArtsLogin {
             flow.server.soTimeout = 5_000
             val slots = java.util.concurrent.Semaphore(4)
             while (!flow.server.isClosed && !flow.progress.cancelled && flow.until > System.currentTimeMillis()) {
-                val socket = runCatching { flow.server.accept() }.getOrNull() ?: break
+                val socket = runCatching { flow.server.accept() }.getOrNull()
+                // 5 秒超时只说明这段时间没有回调；监听要持续到 TTL 到期或取消，
+                // 直接 break 会让登录对话框打开 5 秒后就再也收不到本机回调。
+                if (socket == null) continue
                 if (!socket.inetAddress.isLoopbackAddress) {
                     runCatching { socket.close() }
                     continue

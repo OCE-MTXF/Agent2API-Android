@@ -111,7 +111,7 @@ class EmbeddingsEndpointsTest {
         }
 
         assertEquals(HttpStatusCode.NotFound, response.status)
-        assertTrue(response.bodyAsText().contains("不在这把网关 Key 的允许访问范围内"))
+        assertTrue(response.bodyAsText().contains("模型名单限制"))
     }
 
     @Test

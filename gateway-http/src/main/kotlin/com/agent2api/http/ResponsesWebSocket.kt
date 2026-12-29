@@ -3,6 +3,7 @@ package com.agent2api.http
 import com.agent2api.core.ClientProtocol
 import com.agent2api.core.GatewayError
 import com.agent2api.core.GatewayJson
+import com.agent2api.core.SseFrame
 import com.agent2api.core.checkModelScope
 import com.agent2api.core.encoderFor
 import com.agent2api.core.mergeUsage
@@ -132,32 +133,52 @@ class ResponsesWebSocket(
                 is ChatOutcome.Stream -> {
                     val id = responseIdFor(requestId)
                     val encoder = encoderFor(ClientProtocol.RESPONSES)
-                    val frames = ArrayList<String>()
-                    encoder.start(model, id, startedAt / 1000).forEach { frames += it.data }
                     var responseId: String? = null
                     var output: List<JsonElement> = emptyList()
-                    try {
-                        outcome.chunks.collect { chunk ->
-                            if (chunk is ProviderChunk.Usage) usage = mergeUsage(usage, chunk)
-                            encoder.onChunk(chunk).forEach { frames += it.data }
-                        }
-                        encoder.onCompleted(usage, null).forEach { frames += it.data }
-                    } catch (interrupted: Throwable) {
-                        if (interrupted is CancellationException) throw interrupted
-                        encoder.onError(GatewayError(500, "上游流式传输中断：${interrupted.message ?: interrupted.javaClass.simpleName}"))
-                            .forEach { frames += it.data }
-                    }
-                    for (data in frames) {
-                        val obj = runCatching { GatewayJson.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: continue
+                    var sendFailed = false
+                    // 每编码出一帧就立即下发（源 `turn.rs` 收到一帧就 send_event）：旧实现先把整轮帧
+                    // 缓冲进 ArrayList 等 response.completed 才发送，首帧延迟和内存都随响应长度线性增长，
+                    // 客户端中途断开也感知不到。改成边收边发后，send 失败会顺着 collect 取消上游流。
+                    suspend fun emit(frame: SseFrame) {
+                        val obj = runCatching { GatewayJson.parseToJsonElement(frame.data) as? JsonObject }.getOrNull()
+                            ?: return
                         if (obj.str("type") == "response.completed") {
                             val response = obj["response"] as? JsonObject
                             responseId = response?.str("id")
                             output = (response?.get("output") as? JsonArray)?.toList().orEmpty()
                         }
-                        sendJson(session, streamId, obj)
+                        try {
+                            sendJson(session, streamId, obj)
+                        } catch (send: Throwable) {
+                            if (send is CancellationException) throw send
+                            sendFailed = true
+                            throw send
+                        }
                     }
-                    if (responseId == null) {
-                        chats.responsesWsRecord(requestId, startedAt, model, tracker, false, 500, usage, GatewayError(500, "回合未正常结束"), auth)
+                    try {
+                        encoder.start(model, id, startedAt / 1000).forEach { emit(it) }
+                        outcome.chunks.collect { chunk ->
+                            if (chunk is ProviderChunk.Usage) usage = mergeUsage(usage, chunk)
+                            encoder.onChunk(chunk).forEach { emit(it) }
+                        }
+                        encoder.onCompleted(usage, null).forEach { emit(it) }
+                    } catch (interrupted: Throwable) {
+                        if (interrupted is CancellationException) throw interrupted
+                        // sendFailed 表示是「发给客户端」这一步失败（不是上游中断），错误帧同样发不出去，
+                        // 不必再编码；下面统一按 499 记账。
+                        if (!sendFailed) {
+                            val errorFrames = encoder.onError(
+                                GatewayError(500, "上游流式传输中断：${interrupted.message ?: interrupted.javaClass.simpleName}"),
+                            )
+                            runCatching { errorFrames.forEach { emit(it) } }
+                        }
+                    }
+                    if (responseId == null || sendFailed) {
+                        // 上游正常收尾但发送中途断开（sendFailed）或回合未正常结束：
+                        // 与源 `turn.rs` 的 `if commit && !disconnected` 一致，两种都不写历史。
+                        val status = if (sendFailed) 499 else 500
+                        val error = GatewayError(status, if (sendFailed) "客户端在流式回合中断开" else "回合未正常结束")
+                        chats.responsesWsRecord(requestId, startedAt, model, tracker, false, status, usage, error, auth)
                     } else {
                         val initial = if (previous != null) base else emptyList()
                         history.commit(initial, input, output, responseId)
@@ -295,7 +316,7 @@ fun Routing.responsesWebSocket(deps: GatewayDeps, chats: ChatEndpoints) {
             for (frame in incoming) {
                 val text = when (frame) {
                     is Frame.Text -> frame.readText()
-                    is Frame.Binary -> String(frame.data)
+                    is Frame.Binary -> String(frame.data, Charsets.UTF_8)
                     else -> continue
                 }
                 if (ws.exceedsLimit(text)) {

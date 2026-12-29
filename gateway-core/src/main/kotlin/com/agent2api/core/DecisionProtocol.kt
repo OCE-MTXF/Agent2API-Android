@@ -128,7 +128,11 @@ object DecisionProtocolCodec {
         val raw = (objectMap["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
         val model = raw.trim()
         if (model.isEmpty()) throw DecisionProtocolException("model 必须是非空字符串")
-        if (model.length > MAX_MODEL_CHARS) throw DecisionProtocolException("model 最多 $MAX_MODEL_CHARS 个字符")
+        // 对齐源实现 `model.chars().count()`：按 Unicode 码点计数，emoji 等 astral 字符
+        // 在 UTF-16 里占 2 个 char 但只算 1 个码点。
+        if (model.codePointCount(0, model.length) > MAX_MODEL_CHARS) {
+            throw DecisionProtocolException("model 最多 $MAX_MODEL_CHARS 个字符")
+        }
         objectMap["model"] = JsonPrimitive(model)
     }
 
@@ -469,7 +473,9 @@ object DecisionProtocolCodec {
     }
 
     private fun stateToDecisionsInput(state: JsonElement): JsonElement = when (state) {
-        is JsonPrimitive -> state
+        // 对齐源 `state_to_decisions_input`：非字符串状态一律序列化成字符串
+        // （数字/布尔按其 JSON 文本转换，System One 上游的 state 只接受文本）。
+        is JsonPrimitive -> if (state is JsonNull || !state.isString) JsonPrimitive(state.toString()) else state
         is JsonArray -> {
             val looksLikeMessages = state.isNotEmpty() && state.all { item ->
                 item is JsonObject && (item.containsKey("role") || item.containsKey("type"))

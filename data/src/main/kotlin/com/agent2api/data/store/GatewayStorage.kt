@@ -1,5 +1,6 @@
 package com.agent2api.data.store
 
+import androidx.room.withTransaction
 import com.agent2api.core.AccountRecord
 import com.agent2api.core.AccountStore
 import com.agent2api.core.GatewayJson
@@ -351,6 +352,21 @@ class GatewayStorage(
     suspend fun putSetting(key: String, value: String) {
         withContext(Dispatchers.IO) { db.settings().put(SettingEntity(key, value)) }
     }
+
+    /**
+     * 原子的读-改-写：在同一个 Room 事务里读取、转换并写回，避免并发读改写丢更新。
+     *
+     * `autoCheckin` 这类「读取状态 → 决策 → 写回」的键必须走这里；[transform] 收到
+     * 当前值（缺失时传 `null`），返回要写回的新值。
+     */
+    suspend fun updateSetting(key: String, transform: (String?) -> String): String =
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                val next = transform(db.settings().get(key)?.value)
+                db.settings().put(SettingEntity(key, next))
+                next
+            }
+        }
 
     // ───────────────────────── 网关 Key ─────────────────────────
 

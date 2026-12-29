@@ -1,6 +1,7 @@
 package com.agent2api.http
 
 import com.agent2api.core.AccountSelector
+import com.agent2api.core.AccountErrorSemantics
 import com.agent2api.core.GatewayError
 import com.agent2api.core.ResolvedModel
 import com.agent2api.provider.ProviderAdapter
@@ -102,6 +103,8 @@ internal class PassthroughForwarder(
                         message = message,
                         retryAfterSeconds = upstream.retryAfterSeconds,
                         upstreamCode = classified.upstreamCode(),
+                        accountSemantic = upstream.accountSemantic
+                            ?: AccountErrorSemantics.fromErrorBody(upstream.body),
                     )
                     when (classified) {
                         is UpstreamErrorClass.QuotaLimited -> {

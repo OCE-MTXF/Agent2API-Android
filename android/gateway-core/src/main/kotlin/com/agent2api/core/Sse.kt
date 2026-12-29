@@ -104,6 +104,13 @@ suspend fun Flow<ByteArray>.collectText(): String {
     return buffer.toString(Charsets.UTF_8.name())
 }
 
+/** 收集整个字节流为原始字节（用于音频等二进制响应）。 */
+suspend fun Flow<ByteArray>.collectBytes(): ByteArray {
+    val buffer = ByteArrayOutputStream()
+    collect { buffer.write(it) }
+    return buffer.toByteArray()
+}
+
 /** 把上游字节流拆成 SSE 帧；流结束时把未以空行结尾的最后一帧也交出去。 */
 fun Flow<ByteArray>.toSseFrames(): Flow<SseFrame> = flow {
     val parser = SseByteParser()

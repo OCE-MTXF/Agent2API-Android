@@ -89,4 +89,56 @@ class PluginSmsLoginTest {
         ).verify(target, "13800000000", "+86", "000000")
         assertEquals("验证码错误", (failed as PluginSmsLogin.Result.Failed).message)
     }
+
+    @Test
+    fun `短信链路的 alicom4 challenge 需要插件声明能力`() = runBlocking {
+        val reply = buildJsonObject {
+            put("status", "captcha")
+            put("challenge", buildJsonObject {
+                put("type", "alicom4")
+                put("captchaId", "captcha-1")
+            })
+        }
+        val allowed = PluginSmsLogin(Recorder(reply)).send(
+            target.copy(capabilities = setOf("login.sms.alicom4.v1")),
+            "13800000000",
+            "+86",
+        )
+        assertTrue(allowed is PluginSmsLogin.Result.Challenge)
+        assertEquals(
+            "captcha-1",
+            ((allowed as PluginSmsLogin.Result.Challenge).challenge as JsonObject)["captchaId"]!!
+                .jsonPrimitive.content,
+        )
+
+        val denied = PluginSmsLogin(Recorder(reply)).send(target, "13800000000", "+86")
+        assertTrue(denied is PluginSmsLogin.Result.Failed)
+        assertTrue((denied as PluginSmsLogin.Result.Failed).message.contains("人机验证"))
+    }
+
+    @Test
+    fun `阿里云与外部验证 challenge 的能力门禁`() = runBlocking {
+        fun reply(type: String) = buildJsonObject {
+            put("status", "captcha")
+            put("challenge", buildJsonObject { put("type", type) })
+        }
+
+        val aliyun = PluginSmsLogin(Recorder(reply("aliyun"))).send(target, "13800000000", "+86")
+        assertTrue(aliyun is PluginSmsLogin.Result.Failed)
+
+        val aliyunAllowed = PluginSmsLogin(Recorder(reply("aliyun"))).send(
+            target.copy(capabilities = setOf("login.captcha.aliyun.v1")),
+            "13800000000",
+            "+86",
+        )
+        assertTrue(aliyunAllowed is PluginSmsLogin.Result.Challenge)
+
+        val external = PluginSmsLogin(Recorder(reply("external"))).send(
+            target.copy(capabilities = setOf("login.captcha.aliyun.v1", "login.sms.alicom4.v1")),
+            "13800000000",
+            "+86",
+        )
+        assertTrue(external is PluginSmsLogin.Result.Failed)
+        assertTrue((external as PluginSmsLogin.Result.Failed).message.contains("外部验证链接"))
+    }
 }

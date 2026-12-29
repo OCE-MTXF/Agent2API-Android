@@ -1,6 +1,7 @@
 package com.agent2api.http
 
 import com.agent2api.core.AccountSelector
+import com.agent2api.core.AccountErrorSemantics
 import com.agent2api.core.GatewayError
 import com.agent2api.core.GatewayJson
 import com.agent2api.core.ResolvedModel
@@ -125,6 +126,8 @@ class GatewayPipeline(private val deps: GatewayDeps, private val config: ServerC
                         message = message,
                         retryAfterSeconds = upstream.retryAfterSeconds,
                         upstreamCode = classified.upstreamCode(),
+                        accountSemantic = upstream.accountSemantic
+                            ?: AccountErrorSemantics.fromErrorBody(upstream.body),
                     )
 
                     when (classified) {

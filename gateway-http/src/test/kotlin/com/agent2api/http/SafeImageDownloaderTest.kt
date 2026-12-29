@@ -58,7 +58,7 @@ class SafeImageDownloaderTest {
 
     @Test
     fun rejectsUnresolvableHost() {
-        val downloader = SafeImageDownloader(resolver = { throw UnknownHostException("no such host") })
+        val downloader = SafeImageDownloader(resolver = { throw UnknownHostException("no such host") }, retryBackoffMillis = emptyList())
         assertEquals("无法解析上游图片下载主机", assertDownloadFails(downloader, "http://images.test/a.png"))
     }
 

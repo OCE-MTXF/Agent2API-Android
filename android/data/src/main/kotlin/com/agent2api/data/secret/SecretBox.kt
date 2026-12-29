@@ -25,15 +25,30 @@ interface SecretBox {
 
 class SecretDecryptException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/**
+ * 主密钥来源。生产实现是 [KeystoreMasterKey]（Android Keystore 里不可导出的 AES-256-GCM 密钥）；
+ * 抽出接口只是为了 JVM 单测能注入内存密钥验证信封的 AAD/篡改/随机 IV 行为，不改变线上路径。
+ */
+fun interface MasterKeyProvider {
+    fun key(): SecretKey
+}
+
 /** Android Keystore 里不可导出的 AES-256-GCM 主密钥。 */
 class KeystoreMasterKey(
     private val alias: String = "a2a.masterkey.v1",
-) {
+) : MasterKeyProvider {
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    fun key(): SecretKey {
-        (keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
-        return generate()
+    /**
+     * 进程内串行化：进程里可能同时存在多个 SecretBox（运行时存储、日志 Worker 等），首次并发调用若都看到
+     * 「无条目」而各自生成，后生成的会顶替前一把，导致先用它加密的密文永久解不开。
+     */
+    override fun key(): SecretKey = synchronized(KEY_LOCK) {
+        when (val existing = keyStore.getEntry(alias, null)) {
+            null -> generate()
+            is KeyStore.SecretKeyEntry -> existing.secretKey
+            else -> error("AndroidKeyStore 别名 $alias 已被非密钥条目占用，无法用作主密钥")
+        }
     }
 
     private fun generate(): SecretKey {
@@ -51,6 +66,7 @@ class KeystoreMasterKey(
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private val KEY_LOCK = Any()
     }
 }
 
@@ -60,7 +76,7 @@ class KeystoreMasterKey(
  * 主密钥由 Android Keystore 托管，不可导出；数据库文件里只有密文。
  */
 class KeystoreSecretBox(
-    private val masterKey: KeystoreMasterKey = KeystoreMasterKey(),
+    private val masterKey: MasterKeyProvider = KeystoreMasterKey(),
 ) : SecretBox {
 
     override fun seal(scope: SecretScope, plaintext: ByteArray): String {

@@ -41,6 +41,16 @@ interface PluginStreamSink {
 }
 
 /**
+ * `protocol.request` 的通道上限取插件实际声明的 [WasmPlugin.messageLimit]，
+ * 而不是转换器内部旧的 4 MiB 缺省值；这样 1 MiB 通道插件与 16 MiB 通道插件都按真实回包上限校验。
+ */
+internal fun dispatchProtocolRequest(
+    plugin: WasmPlugin,
+    params: JsonObject,
+    converters: WasmProtocolConverters,
+): JsonElement = converters.request(params, plugin.messageLimit)
+
+/**
  * 一次插件调用的宿主环境：把插件发起的 `http.*` / `store.*` / `settings.*` 等请求
  * 落到 Android 侧的 OkHttp 与本地设置库。
  *
@@ -344,7 +354,7 @@ class WasmPluginSession(
                 CodeArtsSession.close(accountId)
             }
             // protocol.convert.v1：套餐池通道（zcode 等）的请求体与 SSE 流协议转换。
-            "protocol.request" -> protocolConverters.request(p)
+            "protocol.request" -> dispatchProtocolRequest(plugin, p, protocolConverters)
             "protocol.open" -> protocolConverters.open(p)
             "protocol.push" -> protocolConverters.push(p)
             "protocol.close" -> protocolConverters.close(p)
@@ -358,6 +368,8 @@ class WasmPluginSession(
             } catch (error: MonkeycodeCap.MonkeycodeCapException) {
                 throw PluginCallException(WireError(error.message ?: "MonkeyCode 计算验证失败", code = error.code))
             }
+            // crypto.pow.v1：通用算力挑战（上游 wasm/pow.rs::crypto.pow.solve，见 PowSolver / PowDispatch）。
+            "crypto.pow.solve" -> PowDispatch.solve(capabilities, p)
             else -> throw PluginCallException(WireError("宿主不支持该能力：$method", code = "unsupported"))
         }
     }

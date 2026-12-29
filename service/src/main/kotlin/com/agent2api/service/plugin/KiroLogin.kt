@@ -426,8 +426,8 @@ object KiroLogin {
         )
         val token = parseToken(tokenBytes.first, tokenBytes.second)
 
-        val region = profileRegion(prepared, token)
-        val profileArn = profileArnOf(prepared, token, region)
+        // profileArn 自带的区域会覆盖端点推断区域，管理接口必须查 ARN 所在区域。
+        val (region, profileArn) = profileArnOf(prepared, token, profileRegion(prepared, token))
         val base = if (region == "eu-central-1") EU_BASE else US_BASE
         var url = "$base/Get-Usage-Limits?origin=KIRO_CLI&resourceType=CREDIT&isEmailRequired=true"
         if (profileArn.isNotEmpty()) url += "&profileArn=" + encodeQuery(profileArn)
@@ -543,7 +543,11 @@ object KiroLogin {
         return if (region.startsWith("eu-")) "eu-central-1" else "us-east-1"
     }
 
-    private fun profileArnOf(prepared: PreparedExchange, token: Token, region: String): String {
+    /**
+     * 与桌面端 `kiro_network::profile_source` 一致：合法 profileArn 自带的区域会覆盖
+     * 令牌端点推断出的业务区域（跨区 profile 必须查询对应区域的管理接口）。
+     */
+    private fun profileArnOf(prepared: PreparedExchange, token: Token, region: String): Pair<String, String> {
         var effective = region
         val profile = token.profile.orEmpty()
         if (containsSecret(profile, prepared, token)) invalid("profileArn 泄露了凭据")
@@ -557,9 +561,9 @@ object KiroLogin {
             }
             effective = parts[3]
         } else if (prepared.loginProvider == "builderid") {
-            return BUILDER_PROFILE
+            return "us-east-1" to BUILDER_PROFILE
         }
-        return if (effective == region) profile else profile
+        return effective to profile
     }
 
     fun account(
@@ -682,8 +686,13 @@ object KiroLogin {
         if (sawNull && seconds != null) invalid("Kiro 令牌期限冲突", "kiro_token_response_invalid")
         val value = seconds ?: return null
         val now = System.currentTimeMillis()
-        val expires = value * 1000 + now
-        if (expires <= now) invalid("Kiro 令牌期限无效", "kiro_token_response_invalid")
+        // 与桌面端 `kiro_response::expiry` 一致：先做 checked 乘法/加法，再限制在 2^53 内，
+        // 否则超大的 expires_in 会在乘法处溢出成一个看起来合法的过去/未来时间。
+        val delta = runCatching { Math.multiplyExact(value, 1000L) }.getOrNull()
+            ?: invalid("Kiro 令牌期限无效", "kiro_token_response_invalid")
+        val expires = runCatching { Math.addExact(now, delta) }.getOrNull()
+            ?: invalid("Kiro 令牌期限无效", "kiro_token_response_invalid")
+        if (expires <= now || expires >= (1L shl 53)) invalid("Kiro 令牌期限无效", "kiro_token_response_invalid")
         return expires
     }
 

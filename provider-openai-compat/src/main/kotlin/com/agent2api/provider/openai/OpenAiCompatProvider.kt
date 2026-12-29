@@ -2,7 +2,9 @@ package com.agent2api.provider.openai
 
 import com.agent2api.core.GatewayJson
 import com.agent2api.core.DecisionProtocolCodec
+import com.agent2api.core.ReasoningRules
 import com.agent2api.core.SseFrame
+import com.agent2api.core.StopNormalize
 import com.agent2api.core.UsageFields
 import com.agent2api.core.arr
 import com.agent2api.core.collectText
@@ -105,8 +107,21 @@ class OpenAiCompatProvider(
     }
 
     override suspend fun buildChatRequest(req: ChatRequest, ctx: ProviderContext): ChatRequestPlan {
+        // 上游 v3.7.6：所有 Chat 请求在进入各协议适配器前先归一顶层 stop 形态
+        // （单字符串 -> 数组；空串 / 空数组 / 全空项数组移除；非空数组保持原样）。
+        val stopNormalized = StopNormalize.normalize(req.payload) ?: req.payload
+        // 上游 v3.7.6（issue #928，`upstream/payload.rs::send_body` →
+        // `normalize_uninjected_reasoning` → `normalize_conflicting_thinking_effort`）：
+        // 客户端同时显式传入思考开关（`thinking.type` / `enable_thinking`）与语义冲突的
+        // 思考档位（`reasoning_effort` 等）时，以开关为准移除冲突档位，避免上游 400。
+        // 上游对内置家与自定义家一视同仁（`custom_stateful.rs` 的自定义路径同样先过
+        // `send_body`），且仅在映射「未注入」档位时生效 —— Android 没有档位注入实现，
+        // 等价于恒为未注入，因此对所有协议分支（openai / anthropic / responses）统一归一；
+        // 语音 / 嵌入 / 图片等非 Chat 请求走各自的 payload，不经此处（对应上游
+        // `send_body` 顶部对 images/embeddings/tts/rerank/decisions 的提前返回）。
+        val payload = ReasoningRules.normalizeConflictingThinkingEffort(stopNormalized)?.value ?: stopNormalized
         val body = buildJsonObject {
-            req.payload.forEach { (k, v) ->
+            payload.forEach { (k, v) ->
                 if (k != "stream" && k != "model") put(k, v)
             }
             put("model", ctx.upstreamModel)
@@ -382,10 +397,24 @@ class OpenAiCompatProvider(
     /** 图片编辑走 OpenAI 兼容的 multipart `/images/edits`；Anthropic/Responses 协议不支持。 */
     override fun supportsImageEditing(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
 
-    /** 语音合成走 OpenAI 兼容的 `/audio/speech`（返回二进制音频）；Anthropic/Responses 协议不支持。 */
-    override fun supportsSpeech(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+    /**
+     * 语音合成：`openai` 走 OpenAI 兼容 `/audio/speech`；`tts` 是同一路径的透传协议；
+     * `gemini_tts` 翻译成 Gemini `generateContent` 并解码 inlineData 音频。
+     * Anthropic / Responses 协议不支持。
+     */
+    override fun supportsSpeech(config: ProviderConfig): Boolean =
+        protocolOf(config) in setOf("openai", "tts", "gemini_tts")
 
     override suspend fun speech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        return when (protocolOf(ctx.config)) {
+            "gemini_tts" -> geminiSpeech(req, ctx)
+            "tts" -> passthroughSpeech(req, ctx)
+            else -> openAiSpeech(req, ctx)
+        }
+    }
+
+    /** 既有的 OpenAI 兼容语音路径，保持请求体透传及原始 Content-Type 不变。 */
+    private suspend fun openAiSpeech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
         val body = buildJsonObject {
             req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
             put("model", ctx.upstreamModel)
@@ -408,6 +437,99 @@ class OpenAiCompatProvider(
         val bytes = response.body.collectBytes()
         if (bytes.isEmpty()) throw UpstreamException(502, "上游返回了空的音频响应")
         return SpeechAudio(bytes, response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value)
+    }
+
+    /**
+     * 上游 `tts` 透传协议：URL 直接用配置的 baseUrl（不再补 `/v1`），
+     * 校验并裁剪 input，仅保留合法 speed、非空 voice、非 null 的未知顶层字段；
+     * `stream` / `_wb_` 内部字段不透传。响应只保留音频 MIME 主类型（缺省 `audio/wav`）。
+     */
+    private suspend fun passthroughSpeech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        val model = ctx.upstreamModel.trim()
+        if (model.isEmpty()) throw UpstreamException(400, "model 必须是非空字符串")
+        val input = (req.payload["input"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+        if (input.isEmpty()) throw UpstreamException(400, "input 不能为空")
+        val voice = (req.payload["voice"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val speed = (req.payload["speed"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()
+        val extras = req.payload.filter { (key, value) ->
+            key != "model" && key != "input" && key != "voice" && key != "speed" && key != "stream" &&
+                !key.startsWith("_wb_") && value !is JsonNull
+        }
+        val body = buildJsonObject {
+            put("model", model)
+            put("input", input)
+            if (!voice.isNullOrBlank()) put("voice", voice)
+            if (speed != null && speed in 0.25..4.0) put("speed", speed)
+            extras.forEach { (key, value) -> put(key, value) }
+        }
+        val baseUrl = speechBaseUrl(ctx.config)
+            ?: throw UpstreamException(400, "该自定义提供商没有可用的 baseUrl（提供商与账号上都没有配置）")
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "audio/*"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = "$baseUrl/audio/speech",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        if (response.status !in 200..299) {
+            val text = response.body.collectText()
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val bytes = response.body.collectBytes()
+        if (bytes.isEmpty()) throw UpstreamException(502, "上游语音合成返回了空音频")
+        val contentType = response.headers.entries
+            .firstOrNull { it.key.equals("content-type", true) }?.value
+            ?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "audio/wav"
+        return SpeechAudio(bytes, contentType)
+    }
+
+    /**
+     * 上游 `gemini_tts` 翻译协议：POST Gemini `generateContent`，从
+     * `candidates[0].content.parts[].inlineData.data` 解出 base64 音频；裸 PCM 包成 WAV，
+     * 已有 wav/mp3 原样返回。原生 Gemini 地址只发 `x-goog-api-key`（带 Bearer 会被拒绝），
+     * 第三方代理则同时带 Bearer 与 `x-goog-api-key`。
+     */
+    private suspend fun geminiSpeech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        val model = ctx.upstreamModel.trim()
+        if (model.isEmpty()) throw UpstreamException(400, "model 必须是非空字符串")
+        val input = (req.payload["input"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+        if (input.isEmpty()) throw UpstreamException(400, "input 不能为空")
+        val voice = (req.payload["voice"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val baseUrl = speechBaseUrl(ctx.config)
+            ?: throw UpstreamException(400, "该自定义提供商没有可用的 baseUrl（提供商与账号上都没有配置）")
+        val outbound = JsonObject(GeminiSpeech.buildRequest(model, input, voice) - "model")
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = GeminiSpeech.endpoint(baseUrl, model),
+                headers = geminiSpeechHeaders(ctx.credentials, ctx.config, baseUrl),
+                body = outbound.toString(),
+            ),
+        )
+        if (response.status !in 200..299) {
+            val text = response.body.collectText()
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val text = response.body.collectText()
+        val payload = runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游语音合成响应不是有效 JSON")
+        if (payload["error"] != null && payload["error"] !is JsonNull) {
+            val detail = ((payload["error"] as? JsonObject)?.get("message") as? JsonPrimitive)
+                ?.takeIf { it.isString }?.content ?: "上游语音合成接口返回错误"
+            throw UpstreamException(502, detail, response.headers, retryAfter(response.headers))
+        }
+        val audio = try {
+            GeminiSpeech.extractAudio(payload)
+        } catch (error: GeminiSpeechException) {
+            throw UpstreamException(502, error.message ?: "上游语音合成失败")
+        }
+        val (bytes, contentType) = GeminiSpeech.toPlayable(audio.first, audio.second)
+        return SpeechAudio(bytes, contentType)
     }
 
     /** 语音转写走 OpenAI 兼容的 multipart `/audio/transcriptions`；Anthropic/Responses 协议不支持。 */
@@ -592,6 +714,35 @@ class OpenAiCompatProvider(
     /** 上游协议：`openai`（默认）或 `anthropic`。 */
     private fun protocolOf(config: ProviderConfig): String =
         (config.settingString("upstreamProtocol") ?: "openai").lowercase()
+
+    /** `tts` / `gemini_tts` 使用的原始 baseUrl（不走 OpenAI 的 `/v1` 自动补齐）。 */
+    private fun speechBaseUrl(config: ProviderConfig): String? =
+        (config.baseUrl ?: config.settingString("baseUrl"))?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Gemini 鉴权头：原生 Google 域名只发 `x-goog-api-key`，因为 Authorization: Bearer
+     * 会被当成 OAuth 凭据而报 401；第三方代理通常只认 Bearer，所以两种都带上。
+     */
+    private fun geminiSpeechHeaders(
+        credentials: ProviderCredentials,
+        config: ProviderConfig,
+        baseUrl: String,
+    ): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        headers["Content-Type"] = "application/json"
+        val apiKey = credentials.apiKey?.trim().orEmpty()
+        if (apiKey.isNotEmpty()) {
+            val host = baseUrl.lowercase()
+            val nativeGemini = host.contains("generativelanguage.googleapis.com") ||
+                host.contains("aiplatform.googleapis.com")
+            if (!nativeGemini) headers["Authorization"] = "Bearer $apiKey"
+            headers["x-goog-api-key"] = apiKey
+        }
+        (config.settings["extraHeaders"] as? JsonObject)?.forEach { (key, value) ->
+            (value as? JsonPrimitive)?.takeIf { it.isString }?.let { headers[key] = it.content }
+        }
+        return headers
+    }
 
     /** Anthropic 风格的鉴权头：`x-api-key` + `anthropic-version`，再叠加用户自定义头。 */
     private fun anthropicHeaders(credentials: ProviderCredentials, config: ProviderConfig): Map<String, String> {

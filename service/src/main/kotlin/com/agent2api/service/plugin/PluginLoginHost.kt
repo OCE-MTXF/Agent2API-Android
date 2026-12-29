@@ -83,6 +83,13 @@ object PluginLoginHost {
 
     fun begin(flow: PluginManagedLoginFlow) {
         val state = state(flow.provider)
+        // 新流程开始前先关掉上一轮残留的本机监听：否则旧租约的 127.0.0.1 端口一直被占用，
+        // 旧 arrived 结果还会被 arrivedLease / advanceKiro 当成新流程的回调取用。
+        state.leases.values.forEach { runCatching { it.server.close() } }
+        state.leases.clear()
+        state.arrived.clear()
+        state.signals.values.forEach { it.countDown() }
+        state.signals.clear()
         state.flow = flow
         state.input.set(null)
         state.step = null
@@ -266,7 +273,7 @@ object PluginLoginHost {
     fun awaitCallback(provider: String, leaseId: String, timeoutMs: Long): String? {
         val state = state(provider) ?: return null
         val signal = state.signals[leaseId] ?: return null
-        signal.await(timeoutMs, TimeUnit.MILLISECONDS)
+        signal.await(timeoutMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
         return state.arrived[leaseId]?.get()
     }
 
@@ -278,20 +285,27 @@ object PluginLoginHost {
             lease.server.soTimeout = 60_000
             while (!lease.server.isClosed) {
                 val socket = runCatching { lease.server.accept() }.getOrNull() ?: break
-                val url = socket.use { client ->
-                    val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
-                    val requestLine = reader.readLine().orEmpty()
-                    drainHeaders(reader)
-                    val resolved = resolveCallback(lease, requestLine)
-                    // 先登记到达再回 200：客户端拿到响应就可能立刻读 arrived，
-                    // 顺序反过来会在高负载下出现「回调已到但宿主还没记下」的竞态。
-                    if (resolved != null) {
-                        arrived.set(resolved)
-                        signal.countDown()
+                // 单个连接的异常（畸形 % 编码、客户端提前断开）只影响这一次回调；
+                // 让它冒出循环会直接关掉监听，等于任何本地进程都能踢掉登录回调。
+                val url = runCatching {
+                    socket.use { client ->
+                        // accept 只约束等待连接；连上后不设读超时，一个只连不发的本地
+                        // 客户端会永久卡住唯一的监听线程。
+                        client.soTimeout = 5_000
+                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
+                        val requestLine = reader.readLine().orEmpty()
+                        drainHeaders(reader)
+                        val resolved = runCatching { resolveCallback(lease, requestLine) }.getOrNull()
+                        // 先登记到达再回 200：客户端拿到响应就可能立刻读 arrived，
+                        // 顺序反过来会在高负载下出现「回调已到但宿主还没记下」的竞态。
+                        if (resolved != null) {
+                            arrived.set(resolved)
+                            signal.countDown()
+                        }
+                        runCatching { respond(client.getOutputStream(), if (resolved != null) 200 else 400) }
+                        resolved
                     }
-                    respond(client.getOutputStream(), if (resolved != null) 200 else 400)
-                    resolved
-                }
+                }.getOrNull()
                 if (url != null) {
                     break
                 }
@@ -311,7 +325,7 @@ object PluginLoginHost {
         if (matched == null && !isLegacy) return null
         val query = target.substringAfter('?', "")
         val state = query.split('&').firstOrNull { it.startsWith("state=") }
-            ?.substringAfter('=')?.let { URLDecoder.decode(it, "UTF-8") }
+            ?.substringAfter('=')?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
         if (lease.expected.isNotEmpty() && state != lease.oauthState) return null
         val base = matched ?: lease.callbackUrl
         return base + (if (query.isEmpty()) "" else "?$query")

@@ -4,7 +4,9 @@
 
 当前 **31 / 34** 家能力齐全（`requires` 无缺口），其中 `accio`、`accio-cn`、`atomcode`、`lobsterai`、`modelscope`、`modelscope-intl`、`officeace`、`cline-free` 等只用宿主通用协议；其余家额外声明了登录或桌面端能力，安卓端以「已实现 / 兼容占位」方式逐个放行，仍有 **3 家**存在缺口（`antigravity`、`catpaw`、`doubaowork`）。
 
-宿主已声明的能力（45）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、login.sms.alicom4.v1、login.managed.v1、login.loopback.v1、credential.kiro-external-refresh.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1、login.codearts.v1、http.codearts-session.v1、login.captcha.geetest.v1、login.captcha.alicom4.v1、login.captcha.aliyun.v1、resources.cookie-file.v1、verification.account.v1、verification.claim.v1。
+宿主已声明的能力（47）：http.v1、http.timeout.v1、accounts.cas.v1、accounts.identity.v1、clock.v1、random.v1、catalog.v1、catalog.accounts.v1、errors.v1、state.v1、settings.v1、settings.schema.v1、chat.stream.v1、resources.v1、runtime.architecture.v1、login.forms.v1、login.interaction.v1、login.callback.v1、login.sms.v1、login.sms.alicom4.v1、login.managed.v1、login.loopback.v1、credential.kiro-external-refresh.v1、request.context.v1、runtime.platform.v1、locks.v1、sessions.v1、runtime.client-fingerprint.v1、resources.fetch-public.v1、http.account-origin.v1、checkin.rolling.v1、tasks.v1、images.v1、protocol.convert.v1、native.helpers.v1、desktop.credentials.v1、desktop.launch.v1、login.codearts.v1、http.codearts-session.v1、login.captcha.geetest.v1、login.captcha.alicom4.v1、login.captcha.aliyun.v1、resources.cookie-file.v1、verification.account.v1、verification.claim.v1、crypto.monkeycode-cap.v1、http.managed-task.v1。
+
+> 对照上游（`desktop-tauri/.../plugin_host/wasm/manifest.rs` 的 `CAPABILITIES`，v3.7.6 共 59 项），安卓端尚缺 12 项：`websocket.v1`、`login.device.v1`、`resources.inbound-images.v1`、`login.desktop.chatglm.v1`、`http.catpaw-turn.v1`、`claim.doubao-tasks.v1`、`http.doubao-turn.v1`、`crypto.deepseek-pow.v1`、`antigravity.acp.v1`（存量），以及 3.7.6 新增的 `crypto.pow.v1`、`login.webview-capture.v1`、`desktop.credentials.declarative.v1`。
 
 > `checkin.rolling.v1`、`tasks.v1`、`images.v1` 属于宿主承担契约的能力：安卓端没有签到、任务、生图入口，插件不会在这些路径上被调用。对纯聊天场景是安全的，但不等于完整实现。`protocol.convert.v1` 已由宿主实现（见下方 `WasmProtocolConverters` 说明）。
 
@@ -12,7 +14,7 @@
 
 > `crypto.monkeycode-cap.v1` 已按桌面 `plugin_host/wasm/monkeycode_cap.rs` 的算法真实实现（`MonkeycodeCap`：FNV-1a + xorshift32 生成 salt/target、SHA-256 搜索 nonce、最多 2 路并发、60 秒预算与取消标记），`monkeycode` / `monkeycode-intl` 因此能完成聊天前的计算验证。`http.managed-task.v1` 只是**兼容占位**（桌面端同样未开放 `managed_task` 执行 ABI，插件的聊天流走自身 `http.*` 与 `stream.*`，不依赖托管任务）；若插件真的发起托管任务调用，宿主会返回明确的不可用提示。
 
-> 宿主 ABI 已对齐桌面 3.6.11 的现役方法名：`random.bytes`（`random.v1`，1–256 字节、标准 Base64）、`account.update`（`accounts.cas.v1` 的期望值 CAS 写回：`expect` 与当前凭据不一致返回 `{updated:false}` 而非报错，支持对象与旧版 JSON 字符串两种形态，写入新凭据并同步 `public.name`；写入前按桌面 `public_view.rs` 校验公开视图——凭据/令牌字段只允许布尔存在性、非负时间戳、≤6 位尾号，公开字段不得夹带令牌原文，否则报「插件公开视图包含受保护内容或字段类型无效」）、`ledger.get` / `ledger.put`（`accounts.cas.v1`，kind 名 1–80 字符、value ≤64 KiB）。`settings.get` / `settings.set` 的 key 须非空且 ≤128 字符（「插件设置名称无效」）；`session.*` 的 id 须非空且 ≤256 字符，`session.put` 的 value 序列化后 ≤64 KiB（「插件临时会话超过限额」），`ttl_ms` 缺省 5 分钟并夹在 1 秒–15 分钟。旧版 `store.*` 方法名仍保留兼容。依赖随机字节做指纹、或需要自行续期写回凭据的插件不必再因宿主缺方法失败。
+> 宿主 ABI 已对齐桌面 3.7.6 的现役方法名（3.7.6 新增的 `crypto.pow.solve` 纯计算求解器 `PowSolver` 已落地并通过 18 项独立单测，但尚未声明进宿主能力表、也未接到 WASM 调用路径，见上文能力盘点）：`random.bytes`（`random.v1`，1–256 字节、标准 Base64）、`account.update`（`accounts.cas.v1` 的期望值 CAS 写回：`expect` 与当前凭据不一致返回 `{updated:false}` 而非报错，支持对象与旧版 JSON 字符串两种形态，写入新凭据并同步 `public.name`；写入前按桌面 `public_view.rs` 校验公开视图——凭据/令牌字段只允许布尔存在性、非负时间戳、≤6 位尾号，公开字段不得夹带令牌原文，否则报「插件公开视图包含受保护内容或字段类型无效」）、`ledger.get` / `ledger.put`（`accounts.cas.v1`，kind 名 1–80 字符、value ≤64 KiB）。`settings.get` / `settings.set` 的 key 须非空且 ≤128 字符（「插件设置名称无效」）；`session.*` 的 id 须非空且 ≤256 字符，`session.put` 的 value 序列化后 ≤64 KiB（「插件临时会话超过限额」），`ttl_ms` 缺省 5 分钟并夹在 1 秒–15 分钟。旧版 `store.*` 方法名仍保留兼容。依赖随机字节做指纹、或需要自行续期写回凭据的插件不必再因宿主缺方法失败。
 
 > `login.interaction.v1` 已接通：账号对话框里的「插件登录」会走 `PluginLoginFlow`（宿主生成流程标识 → 插件返回授权地址与轮询间隔 → 系统浏览器授权 → 轮询取回凭据写入账号）。
 
@@ -20,7 +22,7 @@
 
 > `login.sms.v1` 已接通（**实验性**）：「短信验证码登录（实验）」入口把 `login.sms.send` / `login.sms.verify` 转给插件的 `admin.action`，宿主只做手机号/验证码表单与账号落库；手机号校验、重发冷却、票据与人机验证 challenge 都由插件自己负责。目前没有真实手机号可测，只验证了插件侧对 `admin.action` 的应答形状（`autoclaw` 的 `login.start` 会明确回「请使用手机验证码登录」，说明短信通道才是它的预期入口）。
 
-> `login.managed.v1` / `login.loopback.v1` 已由宿主自己实现：回环监听、`oauthState` 校验、回调分类（成功 / 拒绝 / 无回调但一次授权码、无回调但多条授权码 / 选择项）、托管上下文透传（`flowId`、`providerLoginStartUrl`、`tokenEndpoint`、`callbackPath`、`callbackUrls`、`redirectUri`、`creativeUrl`、`webOrigin`、`oauthState`、`oauthStateRequired`），以及插件发布的声明式步骤（`Message` / `Next` / `Done`）与一次性凭证消费。桌面端给托管登录配的 **Provider 私有原生 helper**（`login.trae.*`、`login.kiro.exchange`、`login.autoclaw.authorization`）仍无安卓实现：随插件能力协商走通用流程的家（`kiro` 的门户 + AWS 授权、`autoclaw`、`loomy`）可用，`trae` 一旦走到私有 exchange 仍会失败。
+> `login.managed.v1` / `login.loopback.v1` 已由宿主自己实现：回环监听、`oauthState` 校验、回调分类（成功 / 拒绝 / 无回调但一次授权码、无回调但多条授权码 / 选择项）、托管上下文透传（`flowId`、`providerLoginStartUrl`、`tokenEndpoint`、`callbackPath`、`callbackUrls`、`redirectUri`、`creativeUrl`、`webOrigin`、`oauthState`、`oauthStateRequired`），以及插件发布的声明式步骤（`Message` / `Next` / `Done`）与一次性凭证消费。桌面端给托管登录配的 **Provider 私有原生 helper** 中，`login.kiro.exchange`（两阶段 Kiro 登录，经 `login.loopback.kiro.advance` + `login.kiro.exchange` 调 `KiroLogin.prepare` / `KiroLogin.exchange`，KiroLogin.kt）已由宿主实现；`login.trae.*` 与 `login.autoclaw.authorization` 仍无安卓实现。随插件能力协商走通用流程的家（`kiro` 的门户 + AWS 授权、`autoclaw`、`loomy`）可用，`trae` 一旦走到私有 `login.trae.*` 仍会失败。
 
 > `credential.kiro-external-refresh.v1` 已实现（`KiroExternalRefresh`）：插件可对自己账号的 `external-idp` 凭据发起「外部 IdP 续期」。宿主校验端点（必须 https、443、带点域名、非 IP、无 userinfo/query/fragment），以 `grant_type=refresh_token` 表单请求且**不跟随重定向**，响应限 128 KiB；用「端点 + refresh」的 SHA-256 stamp 一次性预占（未确认前不重复消费原凭据），成功后把 `accessToken` / `refreshToken` / `expiresAt` 交回插件。
 
@@ -33,6 +35,8 @@
 > `resources.cookie-file.v1` 已实现（`CookieDatabase`，只对 `kuku` 开放）：用户在「账号 → 添加账号 → 库库」里用系统文件选择器挑出库库客户端的 Cookie 数据库（`.db`），宿主只读地解析（base64 解码 → 校验 `SQLite format 3\0` 头与 32 MiB 上限 → 临时文件只读 SQLite 查询），把 BDUSS 系明文 Cookie 一次性交给插件；域名必须落在 `baidu.com`、同名 Cookie 值必须一致、超过 128 条或含不可打印字符都会拒绝。客户端新版本把 Cookie 改为加密存储时，宿主会明确提示改用网页登录或粘贴 Cookie，不会静默失败。
 
 > `protocol.convert.v1` 已实现（`WasmProtocolConverters`）：zcode / zcode-intl 的套餐池通道会把 chat 请求转成 Anthropic Messages 请求、再把 Anthropic SSE 转回 chat SSE。宿主用网关现有的 `AnthropicUpstream.requestBody` 与 `StreamDecoder` + `ChatStreamEncoder` 完成转换：`protocol.request` 转请求体（模型取插件传入的 wire model）、`protocol.open` / `push` / `close` 维护单次调用内的流句柄（输入分片 base64 ≤64 KiB、结果 ≤4 MiB、收尾必须空数据），上游 `event: error` 会转成 `proxy_error` 帧并以 `[DONE]` 收尾。当前仅支持 `anthropic → chat` 方向，其它协议返回 `unsupported`。
+>
+> **请求体上限（I-PROTO，2026-12-27 15:24 已接线）**：`protocol.request` 由宿主按插件实际单条消息上限 `WasmPlugin.messageLimit`（默认 16 MiB，插件可声明更小值）校验收发——转换前的请求体与转换后的结果都不得超 `messageLimit − 11` 字节（11 字节为回包信封 `{"result":…}` 的固定开销；小于 1 或大于 16 MiB 的 `channelLimit` 直接拒绝）。超限返回 HTTP **413**，错误码 `plugin_request_too_large`，消息「协议转换请求或结果约 X MiB，超过协议转换上限 Y MiB；请新建会话或减少图片后重试」。`WasmProviderAdapter.pluginErrorHttpStatus` 对 `plugin_request_too_large` 兜底映射为 413。旧的无通道校验（4 MiB 请求与结果）只保留给直接调用 `WasmProtocolConverters.request(params)` 的旧路径；`WasmPluginHost` 的全部 `protocol.request` 现均带 `plugin.messageLimit`。流式侧总量限制 64 MiB 统计的是**输入分片累计字节**，不是输出。`hostContract()` 的 `limits.protocolRequestBytes` 报告为 16 MiB、`protocolOutputBytes` 4 MiB、`protocolStreamBytes` 64 MiB。
 
 > `verification.account.v1` / `verification.claim.v1` 已实现（`WasmVerificationLeases` + `PluginModelCaptcha` + `PluginZcodeClaim`）：插件用 `verification.lease.open`（`ttlMs`，上限 50 秒）、`check`（`requestId`）与 `close` 登记领取/实名验证租约，宿主只在单次插件调用内跟踪租约过期与关闭状态。安卓端没有桌面端那套 `/api/zcode/captcha` 管理接口和领取验证审核通道，改为在「账号」页给声明对应能力的插件账号（`zcode` / `zcode-intl`）提供两个入口：「验证码」（`ModelCaptchaDialog` → `PluginModelCaptcha`）读取 `captcha.stats` 展示验证码池，必要时联网 `claim.captcha-config` 获取官方阿里云滑块配置，滑块通过后 `captcha.push` 提交令牌，并可 `captcha.cancel` 清空；「领取」（`ClaimPlanDialog` → `PluginZcodeClaim`）用 `claim.preview` 列出每日签到套餐与领取状态，点「领取」后带当前账号的 `provider/accountId/configId` 绑定与验证码结果调用 `claim.claim`，`already_claimed` 视为此前已领取。插件侧手动领取走 `verification::supplied` 同步校验分支，因此桌面端的自动领取 / 等待式「领取验证」（`claim.verification.poll` / `claim.verification.complete` 常驻验证码池轮询）未移植。
 
@@ -73,17 +77,30 @@
 | `zcode-intl` | 0 | 可用（套餐池通道：协议转换 + 领取验证租约；账号页「领取」手动领套餐） |
 | `codar` | 0 | 可用（短信验证码登录 + alicom4 人机验证） |
 
+## 能力盘点口径（版本来源与读取时间）
+
+本节数字与结论的读取时间为 **2026-12-27 18:30–18:58 +08:00**；若此后宿主源码再变，以代码为准。
+
+- 安卓端能力集合：`provider-wasm/src/main/kotlin/dev/agent2api/provider/wasm/WasmSpec.kt` 的 `HOST_CAPABILITIES`（当前 47 项）；`hostContract()` 同时报告 `abi = 1` 与下列限额：`messageBytes` 16 MiB、`resourceBytes` 128 MiB、`accountStateBytes` 2 MiB、`conversationTtlMs` 86,400,000、`publicImageBytes` 16 MiB、`publicDownloadBytes` 128 MiB、`protocolConverters` 8、`protocolChunkBytes` 64 KiB、`protocolRequestBytes` 16 MiB、`protocolOutputBytes` 4 MiB、`protocolStreamBytes` 64 MiB。
+- 单条消息实际上限：`provider-wasm/.../WasmPlugin.kt`（`MAX_MESSAGE_BYTES = 16 MiB`；插件 `a2a_message_limit` 可更小，宿主取较小值），不同于桌面端的 128 MiB。
+- 宿主方法/限额来源：`service/.../plugin/WasmPluginHost.kt`（2026-12-27 15:24:16，含 `protocol.request` 通道上限接线）、`WasmProtocolConverters.kt`（2026-12-26 23:06）、`WasmHostAbi.kt`（2026-12-26 12:30）；登录辅助见 `PluginLoginFlow.kt`、`PluginLoginHost.kt`、`KiroLogin.kt`、`CodeArtsLogin.kt`、`WasmVerificationLeases.kt`。
+- 上游对照基线：`android/.scratch/r4-53929695-upstream/Agent2API-3.7.6/`（v3.7.6 快照），`desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs` 的 `CAPABILITIES` 共 **59** 项；协议转换限额见同目录 `protocol.rs`、`limits.rs`。上游 3.7.6 新增能力为 `crypto.pow.v1`、`login.webview-capture.v1`、`desktop.credentials.declarative.v1`。
+- 支持矩阵（31/34）来源：`android/.scratch/manifests/*.json` 快照（2026-12-19，JSONC 的 `requires` 字段），按 47 项宿主要求逐家求和；仅用于表内缺口判断，不代表上游发布仓库的最新清单。结论与 `reports/upstream-plugin-abi-delta.md`、`reports/protocol-request-limit.md` 一致。
+- 已知文档/代码注释漂移（不影响运行时）：`WasmSpec.kt` 的 KDoc 仍写占位能力返回 `unsupported_capability`，而运行时（`WasmPluginHost.kt:283-298`）实际返回 `native_helper_unavailable`；`WasmSpec.kt` 注释「只能声明自己确实实现的能力」未涵盖 4 个兼容占位。以本页与运行时代码为准。
+
 ## 桌面端专属能力（安卓无法真实提供）
 
 - `native.helpers.v1` / `desktop.credentials.v1`：读取桌面客户端本地凭证与系统钥匙串。
 - `desktop.launch.v1`：拉起桌面程序。
 - `http.*-turn.v1` / `claim.*`：依赖主程序模拟客户端私有接口、私有加密或验证码换券（`crypto.monkeycode-cap.v1`、`protocol.convert.v1`、`verification.*` 已实现，不再在此列）。
 - `antigravity.acp.v1`：依赖本机 `agy` CLI 的 ACP。
+- 3.7.6 新增且安卓未实现：`crypto.pow.v1`（`crypto.pow.solve` 纯计算求解器 `PowSolver.kt` 已落地并通过 18 项独立单测，尚未接入宿主能力表与 WASM 调用）、`login.webview-capture.v1`（桌面内嵌网页登录抓取）、`desktop.credentials.declarative.v1`（桌面声明式本机凭据）。另缺 `websocket.v1`、`login.device.v1`、`resources.inbound-images.v1`、`crypto.deepseek-pow.v1`。
 
 ## 后续可补齐的宿主能力
 
 1. `http.managed-task.v1` / `claim.*`：提供商专属接口（`crypto.monkeycode-cap.v1`、`protocol.convert.v1`、`verification.*` 已补齐）。
 2. `http.catpaw-turn.v1`：需要把桌面端的 catpaw 回合引擎（约 5600 行 Rust）移植为 Kotlin。
+3. `crypto.pow.v1`：3.7.6 通用 PoW 求解器（上游 `wasm/pow.rs`：`cap_sha256` / `sha256_prefix` / `keccak256_match`，并发 4、60 秒、800 万哈希上限）；安卓端 `service/.../plugin/PowSolver.kt` 已落地并通过独立单测，剩余工作是把 `crypto.pow.v1` 加入 `HOST_CAPABILITIES` 并接 WASM ABI 调用。
 
 ## 插件登录怎么用
 

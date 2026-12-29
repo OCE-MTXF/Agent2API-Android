@@ -15,10 +15,11 @@ import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
-import io.ktor.utils.io.toByteArray
+import io.ktor.utils.io.readAvailable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
 
 /** SSE 帧与 JSON 响应共用的字符集与内容类型。 */
 internal val JSON_CONTENT_TYPE: ContentType = ContentType.Application.Json
@@ -58,6 +59,20 @@ fun ApplicationCall.applyCors() {
 fun ApplicationCall.authenticate(deps: GatewayDeps): AuthContext =
     deps.authenticator.authenticate(headerReader())
 
+/**
+ * Gemini 原生入口的鉴权：客户端把 Key 放在 `?key=` 或 `x-goog-api-key` 头，
+ * 两者都先折算成 `x-api-key` 再走统一鉴权，避免各入口各写一套 Key 解析。
+ */
+fun ApplicationCall.authenticateGemini(deps: GatewayDeps): AuthContext {
+    val queryKey = request.queryParameters["key"]?.trim()?.takeIf { it.isNotEmpty() }
+    val googKey = request.headers["x-goog-api-key"]?.trim()?.takeIf { it.isNotEmpty() }
+    val resolved = googKey ?: queryKey
+    val reader = HeaderReader { name ->
+        if (name.equals("x-api-key", ignoreCase = true)) request.headers["x-api-key"] ?: resolved else request.headers[name]
+    }
+    return deps.authenticator.authenticate(reader)
+}
+
 /** 生成或沿用请求 ID（源 `capture_inbound_request_id`：客户端带了就沿用）。 */
 fun ApplicationCall.resolveRequestId(deps: GatewayDeps): String {
     val inbound = request.headers[ServerConfig.REQUEST_ID_HEADER]?.trim()
@@ -72,9 +87,36 @@ fun ApplicationCall.resolveRequestId(deps: GatewayDeps): String {
 suspend fun ApplicationCall.receiveBodyText(maxBytes: Long = ServerConfig.DEFAULT_MAX_BODY_BYTES): String {
     val declared = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
     if (declared != null && declared > maxBytes) throw bodyTooLarge(maxBytes)
-    val bytes = receiveChannel().toByteArray()
-    if (bytes.size.toLong() > maxBytes) throw bodyTooLarge(maxBytes)
-    return bytes.toString(Charsets.UTF_8)
+    return receiveBoundedBody(maxBytes).toString(Charsets.UTF_8)
+}
+
+/** 读取原始请求体字节（multipart 等二进制入口用；上限检查口径同 [receiveBodyText]）。 */
+suspend fun ApplicationCall.receiveBodyBytes(maxBytes: Long = ServerConfig.DEFAULT_MAX_BODY_BYTES): ByteArray {
+    val declared = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+    if (declared != null && declared > maxBytes) throw bodyTooLarge(maxBytes)
+    return receiveBoundedBody(maxBytes)
+}
+
+/**
+ * 边读边计数地接收请求体，超过 [maxBytes] 立刻 413。
+ *
+ * 分块传输（chunked，没有 `Content-Length`）时旧实现先把整个体读进内存再校验，
+ * 超大 chunked 体在 Android 上会先 OOM 再「拒绝」；这里每读一块就累计检查。
+ */
+private suspend fun ApplicationCall.receiveBoundedBody(maxBytes: Long): ByteArray {
+    val channel = receiveChannel()
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val read = channel.readAvailable(buffer, 0, buffer.size)
+        if (read == -1) break
+        if (read == 0) continue
+        total += read
+        if (total > maxBytes) throw bodyTooLarge(maxBytes)
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
 }
 
 private fun bodyTooLarge(maxBytes: Long): GatewayError =
@@ -116,9 +158,10 @@ suspend fun ApplicationCall.respondGatewayError(error: GatewayError, protocol: C
     respondJson(error.safeStatus, body)
 }
 
-/** 未实现的源项目路由：统一 501，便于客户端区分「路径错」与「本版未支持」。 */
-suspend fun ApplicationCall.respondNotImplemented(route: String) {
-    respondGatewayError(GatewayError(501, "该接口尚未在 Android 版实现：$route", code = "not_implemented"))
+/** `/v1beta` 系列路由的错误统一走 Gemini 信封 `{error:{code,message,status}}`。 */
+suspend fun ApplicationCall.respondGeminiError(error: GatewayError) {
+    error.retryAfterHeader()?.let { response.header(HttpHeaders.RetryAfter, it) }
+    respondJson(error.safeStatus, com.agent2api.core.GeminiProtocol.errorBody(error.safeStatus, error.message))
 }
 
 /**

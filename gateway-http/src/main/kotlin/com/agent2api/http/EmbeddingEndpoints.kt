@@ -63,8 +63,13 @@ class EmbeddingEndpoints(private val deps: GatewayDeps, private val config: Serv
                 supports = { adapter, providerConfig -> adapter.supportsEmbeddings(providerConfig) },
                 send = { adapter, ctx, p -> adapter.embeddings(EmbeddingsRequest(p, ctx.upstreamModel), ctx) },
             )
-            call.respondJson(200, body)
-            record(requestId, startedAt, model, tracker, true, 200, body, null, auth)
+            // Align custom-forward/embeddings.rs:200-204: echo the requested alias even when
+            // the upstream response omits its own model field. Keep the payload otherwise intact.
+            val requestedModel = payload.str("model")?.trim().orEmpty()
+            val responseBody =
+                if (requestedModel.isNotEmpty()) JsonObject(body + ("model" to JsonPrimitive(requestedModel))) else body
+            call.respondJson(200, responseBody)
+            record(requestId, startedAt, model, tracker, true, 200, responseBody, null, auth)
         } catch (error: GatewayError) {
             record(requestId, startedAt, model, tracker, false, error.safeStatus, null, error, auth)
             call.respondGatewayError(error)

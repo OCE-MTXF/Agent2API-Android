@@ -4,7 +4,12 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.WebSocket
 import java.time.Duration
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import com.agent2api.provider.ProviderChunk
 import org.junit.Assert.assertEquals
@@ -185,6 +190,83 @@ class GatewayServerSocketTest {
             assertEquals(400, emptyInput.statusCode())
             assertTrue(emptyInput.body(), emptyInput.body().contains("input 必须能转换成对话消息"))
         } finally {
+            server.close()
+        }
+    }
+
+    /** `/v1/responses` WebSocket：真实握手、response.create 回合、多轮 previous_response_id 与预热。 */
+    @Test
+    fun servesResponsesWebSocket() = runBlocking {
+        val provider = FakeProvider().apply {
+            chunks = { listOf(ProviderChunk.Text("hello-ws"), ProviderChunk.Finish("stop")) }
+        }
+        val server = GatewayServer(
+            deps = testDeps(provider = provider),
+            config = ServerConfig(host = ServerConfig.LOOPBACK_HOST, port = 0, keepaliveMillis = 0),
+        )
+        val port = server.start()
+        val base = "ws://127.0.0.1:$port/v1/responses"
+
+        class Collector : WebSocket.Listener {
+            val texts = LinkedBlockingQueue<String>()
+            val completed = CountDownLatch(1)
+            private val buffer = StringBuilder()
+
+            override fun onOpen(webSocket: WebSocket) {
+                webSocket.request(Long.MAX_VALUE)
+            }
+
+            override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+                buffer.append(data)
+                if (last) {
+                    val text = buffer.toString()
+                    buffer.clear()
+                    texts.add(text)
+                    if (text.contains("\"response.completed\"")) completed.countDown()
+                    webSocket.request(1)
+                }
+                return null
+            }
+        }
+
+        val collector = Collector()
+        val webSocket = HttpClient.newHttpClient().newWebSocketBuilder()
+            .header("Authorization", "Bearer sk-test")
+            .connectTimeout(Duration.ofSeconds(5))
+            .buildAsync(URI.create(base), collector)
+            .get(5, TimeUnit.SECONDS)
+
+        try {
+            webSocket.sendText(
+                """{"type":"response.create","model":"gpt-test","input":"hi"}""",
+                true,
+            ).get(5, TimeUnit.SECONDS)
+            assertTrue("应收到 response.completed", collector.completed.await(10, TimeUnit.SECONDS))
+            val frames = collector.texts.toList()
+            val joined = frames.joinToString("\n")
+            assertTrue(joined, joined.contains("\"type\":\"response.created\""))
+            assertTrue(joined, joined.contains("response.output_text.delta"))
+            assertTrue(joined, joined.contains("hello-ws"))
+
+            // previous_response_id 不在本连接历史 → 错误帧。
+            collector.completed.countDown()
+            webSocket.sendText(
+                """{"type":"response.create","model":"gpt-test","previous_response_id":"resp_missing","input":"hi"}""",
+                true,
+            ).get(5, TimeUnit.SECONDS)
+            Thread.sleep(300)
+            assertTrue(collector.texts.joinToString("\n"), collector.texts.joinToString("\n").contains("previous_response_not_found"))
+
+            // 预热：不打上游，只回 created + completed。
+            val callsBefore = provider.calls.size
+            webSocket.sendText(
+                """{"type":"response.create","model":"gpt-test","generate":false,"input":"hi"}""",
+                true,
+            ).get(5, TimeUnit.SECONDS)
+            Thread.sleep(300)
+            assertEquals(callsBefore, provider.calls.size)
+        } finally {
+            runCatching { webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "bye").get(5, TimeUnit.SECONDS) }
             server.close()
         }
     }

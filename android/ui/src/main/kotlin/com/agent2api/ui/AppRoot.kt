@@ -18,6 +18,7 @@ enum class AppTab(val label: String, val glyph: String) {
     Dashboard("网关", "◎"),
     Accounts("账号", "☰"),
     Models("模型", "◇"),
+    Plugins("插件", "⬡"),
     Keys("密钥", "⚿"),
     Logs("日志", "≡"),
     Settings("设置", "⚙"),
@@ -49,6 +50,7 @@ fun Agent2ApiApp() {
                     AppTab.Dashboard -> DashboardScreen()
                     AppTab.Accounts -> AccountsScreen()
                     AppTab.Models -> ModelsScreen()
+                    AppTab.Plugins -> PluginsScreen()
                     AppTab.Keys -> KeysScreen()
                     AppTab.Logs -> LogsScreen()
                     AppTab.Settings -> SettingsScreen()

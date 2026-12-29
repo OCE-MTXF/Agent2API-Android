@@ -6,6 +6,7 @@ import com.agent2api.data.store.GatewayStorage
 import com.agent2api.provider.OutboundRequest
 import com.agent2api.provider.UpstreamHttp
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -55,13 +56,16 @@ class UsageReporter(
                 ),
             )
             val buffer = ByteArrayOutputStream()
-            response.body.collect { chunk -> if (buffer.size() < MAX_RESPONSE_BYTES) buffer.write(chunk) }
+            response.body.collect { chunk -> appendCapped(buffer, chunk, MAX_RESPONSE_BYTES) }
             val bodyText = buffer.toByteArray().toString(Charsets.UTF_8).trim()
             if (response.status in 200..299) {
                 Outcome(true, response.status, "上报成功：${daily.size} 天聚合")
             } else {
                 Outcome(false, response.status, "HTTP ${response.status}：${bodyText.take(200)}")
             }
+        } catch (error: CancellationException) {
+            // 协程取消（停止网关、离开页面）不是网络失败：照常向上传播，不写入误导性的“网络错误”结果。
+            throw error
         } catch (error: Exception) {
             Outcome(false, 0, "网络错误：${error.message ?: error.javaClass.simpleName}")
         }
@@ -83,6 +87,15 @@ class UsageReporter(
 }
 
 /**
+ * 把 [chunk] 追加进 [buffer]，但保证 [buffer] 不超过 [limit] 字节。
+ * 旧写法 `if (buffer.size() < limit) buffer.write(chunk)` 会把跨过阈值的那一整块写入，实际可超出上限一块。
+ */
+internal fun appendCapped(buffer: ByteArrayOutputStream, chunk: ByteArray, limit: Int) {
+    val remaining = limit - buffer.size()
+    if (remaining > 0) buffer.write(chunk, 0, minOf(chunk.size, remaining))
+}
+
+/**
  * 上报正文：客户端标识 + 时间戳 + 按天聚合全量快照。
  *
  * 拆成纯函数便于单测，也方便以后接入其他采集端（只需复用同一份 JSON 口径）。
@@ -101,6 +114,8 @@ internal fun buildReportPayload(reportedAt: Long, daily: List<RequestDailyEntity
                     put("promptTokens", row.promptTokens)
                     put("completionTokens", row.completionTokens)
                     put("totalTokens", row.totalTokens)
+                    put("cacheReadTokens", row.cacheReadTokens)
+                    put("cacheCreationTokens", row.cacheCreationTokens)
                 }
             },
         ),

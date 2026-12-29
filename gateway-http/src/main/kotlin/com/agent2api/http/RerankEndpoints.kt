@@ -4,8 +4,6 @@ import com.agent2api.core.GatewayError
 import com.agent2api.core.RequestStat
 import com.agent2api.core.checkModelScope
 import com.agent2api.core.copyWith
-import com.agent2api.core.int
-import com.agent2api.core.obj
 import com.agent2api.core.str
 import com.agent2api.provider.RerankRequest
 import io.ktor.server.application.ApplicationCall
@@ -60,8 +58,17 @@ class RerankEndpoints(private val deps: GatewayDeps, private val config: ServerC
                 supports = { adapter, providerConfig -> adapter.supportsRerank(providerConfig) },
                 send = { adapter, ctx, p -> adapter.rerank(RerankRequest(p, ctx.upstreamModel), ctx) },
             )
-            call.respondJson(200, body)
-            record(requestId, startedAt, model, tracker, true, 200, body, null, auth)
+            // Align custom-forward/rerank.rs:243-249: rewrite only an existing upstream model;
+            // a missing model stays absent so this remains a response-only telemetry change.
+            val requestedModel = payload.str("model")?.trim().orEmpty()
+            val responseBody =
+                if (requestedModel.isNotEmpty() && body.containsKey("model")) {
+                    JsonObject(body + ("model" to JsonPrimitive(requestedModel)))
+                } else {
+                    body
+                }
+            call.respondJson(200, responseBody)
+            record(requestId, startedAt, model, tracker, true, 200, responseBody, null, auth)
         } catch (error: GatewayError) {
             record(requestId, startedAt, model, tracker, false, error.safeStatus, null, error, auth)
             call.respondGatewayError(error)
@@ -81,7 +88,7 @@ class RerankEndpoints(private val deps: GatewayDeps, private val config: ServerC
     internal fun validate(payload: JsonObject): JsonObject {
         val normalizedModel = payload.str("model")?.trim().orEmpty()
         if (normalizedModel.isEmpty()) throw GatewayError.badRequest("model 必须是非空字符串")
-        if (normalizedModel.length > MAX_MODEL_CHARS) {
+        if (normalizedModel.codePointCount(0, normalizedModel.length) > MAX_MODEL_CHARS) {
             throw GatewayError.badRequest("model 最多 $MAX_MODEL_CHARS 个字符")
         }
 
@@ -89,12 +96,12 @@ class RerankEndpoints(private val deps: GatewayDeps, private val config: ServerC
         validateDocuments(payload["documents"])
 
         val topN = payload["top_n"]?.takeIf { it !is JsonNull }
-        if (topN != null && (topN.longOrNull() ?: 0) < 1) {
+        if (topN != null && (topN.u64OrNull() ?: 0uL) < 1uL) {
             throw GatewayError.badRequest("top_n 必须是大于 0 的整数")
         }
 
         val returnDocuments = payload["return_documents"]?.takeIf { it !is JsonNull }
-        if (returnDocuments != null && (returnDocuments as? JsonPrimitive)?.isString != false) {
+        if (returnDocuments != null && returnDocuments.strictBooleanOrNull() == null) {
             throw GatewayError.badRequest("return_documents 必须是布尔值")
         }
 
@@ -104,12 +111,12 @@ class RerankEndpoints(private val deps: GatewayDeps, private val config: ServerC
         }
 
         val maxChunks = payload["max_chunks_per_doc"]?.takeIf { it !is JsonNull }
-        if (maxChunks != null && (maxChunks.longOrNull() ?: 0) < 1) {
+        if (maxChunks != null && (maxChunks.u64OrNull() ?: 0uL) < 1uL) {
             throw GatewayError.badRequest("max_chunks_per_doc 必须是大于 0 的整数")
         }
 
         val overlap = payload["overlap_tokens"]?.takeIf { it !is JsonNull }
-        if (overlap != null && (overlap.longOrNull() ?: -1) < 0) {
+        if (overlap != null && overlap.u64OrNull() == null) {
             throw GatewayError.badRequest("overlap_tokens 必须是非负整数")
         }
 
@@ -196,7 +203,7 @@ class RerankEndpoints(private val deps: GatewayDeps, private val config: ServerC
         error: GatewayError?,
         auth: AuthContext?,
     ) {
-        val usage = body?.obj("usage")
+        val usage = body?.let { rerankUsage(it) }
         runCatching {
             deps.stats.record(
                 RequestStat(
@@ -209,8 +216,9 @@ class RerankEndpoints(private val deps: GatewayDeps, private val config: ServerC
                     stream = false,
                     success = success,
                     status = status,
-                    promptTokens = usage?.int("prompt_tokens") ?: 0,
-                    totalTokens = usage?.int("total_tokens") ?: (usage?.int("prompt_tokens") ?: 0),
+                    promptTokens = usage?.first?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0,
+                    completionTokens = usage?.second?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0,
+                    totalTokens = usage?.third?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt() ?: 0,
                     durationMs = (deps.clock() - startedAt).coerceAtLeast(0),
                     errorType = error?.errorType,
                     errorMessage = error?.message,
@@ -222,7 +230,56 @@ class RerankEndpoints(private val deps: GatewayDeps, private val config: ServerC
         }
     }
 
-    private fun JsonElement.longOrNull(): Long? = (this as? JsonPrimitive)?.content?.toLongOrNull()
+    /**
+     * 对齐源 `forward/rerank.rs::extract_rerank_usage`：兼容 Cohere / Jina / DeepSeek 等
+     * 多种重排响应形态（`usage`、`tokens`、`meta.billed_units`、`meta.tokens`），
+     * 返回 `(prompt, completion, total)`；无可用用量时返回 null。
+     */
+    private fun rerankUsage(body: JsonObject): Triple<Long, Long, Long>? {
+        val meta = body["meta"] as? JsonObject
+        val candidates = listOfNotNull(
+            body["usage"] as? JsonObject,
+            body["tokens"] as? JsonObject,
+            meta?.get("billed_units") as? JsonObject,
+            meta?.get("tokens") as? JsonObject,
+        )
+        for (candidate in candidates) {
+            var prompt = countField(candidate, listOf("prompt_tokens", "input_tokens"))
+            val completion = countField(candidate, listOf("completion_tokens", "output_tokens"))
+            val total = countField(candidate, listOf("total_tokens"))
+            if (prompt == 0L && completion == 0L && total > 0L) prompt = total
+            if (prompt > 0L || completion > 0L || total > 0L) {
+                val effectiveTotal = if (total > 0L) total else prompt + completion
+                return Triple(prompt, completion, effectiveTotal)
+            }
+        }
+        return null
+    }
+
+    private fun countField(obj: JsonObject, keys: List<String>): Long =
+        keys.firstNotNullOfOrNull { key ->
+            val primitive = obj[key] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
+            if (primitive.isString) return@firstNotNullOfOrNull null
+            primitive.content.toLongOrNull()?.takeIf { it > 0 }
+        } ?: 0L
+
+    /** 对齐源 `Value::as_u64`：只接受非负 JSON 整数字面量，拒绝字符串、小数与负数。 */
+    private fun JsonElement.u64OrNull(): ULong? {
+        val primitive = this as? JsonPrimitive ?: return null
+        if (primitive.isString) return null
+        return primitive.content.toULongOrNull()
+    }
+
+    /** 对齐源 `Value::is_boolean`：仅接受 JSON `true` / `false`，不接受字符串或数字。 */
+    private fun JsonElement.strictBooleanOrNull(): Boolean? {
+        val primitive = this as? JsonPrimitive ?: return null
+        if (primitive.isString) return null
+        return when (primitive.content) {
+            "true" -> true
+            "false" -> false
+            else -> null
+        }
+    }
 
     companion object {
         const val MAX_MODEL_CHARS = 256

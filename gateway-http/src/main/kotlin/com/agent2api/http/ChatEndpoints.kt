@@ -370,12 +370,19 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
                     },
                     config.keepaliveMillis,
                 )
+            } catch (write: CancellationException) {
+                failure = GatewayError(499, "客户端在流式输出期间断开")
+                throw write
+            } catch (write: Exception) {
+                // HTTP 200 已随首帧提交，无法再改状态码；客户端断开或帧流生产失败都按失败记账，
+                // 旧实现只在 finally 里看 `failure == null`，会把这类流无声记成成功 200。
+                failure = GatewayError(500, "流式输出失败：${write.message ?: write.javaClass.simpleName}")
             } finally {
                 val error = failure
                 record(
                     requestId, startedAt, protocol, model, stream, tracker,
                     success = error == null,
-                    status = if (error == null) 200 else 500,
+                    status = if (error == null) 200 else error.safeStatus,
                     usage = usage,
                     error = error,
                     auth = auth,
@@ -399,48 +406,54 @@ class ChatEndpoints(private val deps: GatewayDeps, private val config: ServerCon
         auth: AuthContext,
     ) {
         val encoder = GeminiStreamEncoder(outcome.model, responseId)
-        var failure: GatewayError? = null
-        var usage: ProviderUsage? = null
-        val frames = flow {
-            encoder.start().forEach { emit(it) }
-            var finishReason: String? = null
-            try {
-                outcome.chunks.collect { chunk ->
-                    when (chunk) {
-                        is ProviderChunk.Usage -> usage = mergeUsage(usage, chunk)
-                        is ProviderChunk.Finish -> finishReason = chunk.reason
-                        else -> Unit
-                    }
-                    encoder.onChunk(chunk).forEach { emit(it) }
-                }
-                encoder.onCompleted(usage, finishReason).forEach { emit(it) }
-            } catch (interrupted: Throwable) {
-                if (interrupted is CancellationException) throw interrupted
-                failure = GatewayError(
-                    500,
-                    "上游流式传输中断：${interrupted.message ?: interrupted.javaClass.simpleName}",
-                )
-                encoder.onError(failure!!).forEach { emit(it) }
-            }
-        }
         response.header(HttpHeaders.CacheControl, "no-cache")
-        try {
-            if (sse) {
-                response.header(HttpHeaders.Connection, "keep-alive")
-                respondBytesWriter(contentType = SSE_CONTENT_TYPE) { writeSse(frames, keepaliveMillis = 0L) }
-            } else {
-                respondBytesWriter(contentType = ContentType.Application.Json) { writeJsonArray(frames) }
+        if (sse) response.header(HttpHeaders.Connection, "keep-alive")
+        // 记账必须放在 responder lambda 的 finally 里（与 respondSse 一致）：`respondBytesWriter`
+        // 在响应头发出后即返回，写在 lambda 外的 finally 会先于流真正结束执行，导致 usage 恒为 0、
+        // 后续写入失败也被记成成功 200。
+        respondBytesWriter(contentType = if (sse) SSE_CONTENT_TYPE else ContentType.Application.Json) {
+            var failure: GatewayError? = null
+            var usage: ProviderUsage? = null
+            val frames = flow {
+                encoder.start().forEach { emit(it) }
+                var finishReason: String? = null
+                try {
+                    outcome.chunks.collect { chunk ->
+                        when (chunk) {
+                            is ProviderChunk.Usage -> usage = mergeUsage(usage, chunk)
+                            is ProviderChunk.Finish -> finishReason = chunk.reason
+                            else -> Unit
+                        }
+                        encoder.onChunk(chunk).forEach { emit(it) }
+                    }
+                    encoder.onCompleted(usage, finishReason).forEach { emit(it) }
+                } catch (interrupted: Throwable) {
+                    if (interrupted is CancellationException) throw interrupted
+                    failure = GatewayError(
+                        500,
+                        "上游流式传输中断：${interrupted.message ?: interrupted.javaClass.simpleName}",
+                    )
+                    encoder.onError(failure!!).forEach { emit(it) }
+                }
             }
-        } finally {
-            val error = failure
-            record(
-                requestId, startedAt, ClientProtocol.CHAT, model, true, tracker,
-                success = error == null,
-                status = if (error == null) 200 else 500,
-                usage = usage,
-                error = error,
-                auth = auth,
-            )
+            try {
+                if (sse) writeSse(frames, keepaliveMillis = 0L) else writeJsonArray(frames)
+            } catch (write: CancellationException) {
+                failure = GatewayError(499, "客户端在流式输出期间断开")
+                throw write
+            } catch (write: Exception) {
+                failure = GatewayError(500, "流式输出失败：${write.message ?: write.javaClass.simpleName}")
+            } finally {
+                val error = failure
+                record(
+                    requestId, startedAt, ClientProtocol.CHAT, model, true, tracker,
+                    success = error == null,
+                    status = if (error == null) 200 else error.safeStatus,
+                    usage = usage,
+                    error = error,
+                    auth = auth,
+                )
+            }
         }
     }
 

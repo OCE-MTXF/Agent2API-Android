@@ -12,8 +12,10 @@ android {
         applicationId = "com.agent2api.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // 3*10000 + 7*100 + 6 → 30706；高于已发布的 0.1.0(1)，可覆盖升级。
+        versionCode = 30706
+        // 与产品版本对齐（上游 package.json / desktop-tauri Cargo.toml = 3.7.6）。
+        versionName = "3.7.6"
     }
 
     buildTypes {

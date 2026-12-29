@@ -28,8 +28,8 @@ import kotlinx.serialization.json.buildJsonObject
  * 网关校验后交给适配器重建 multipart 转发上游 `/audio/transcriptions`，响应体原样透传。
  * `translations` 同口径实现。`realtime` 等源项目不存在的路径不登记，走 404 兜底。
  *
- * 源项目 `api/` 下没有音频模块，因此这里的参数口径按 OpenAI 公开契约
- * 与移动端实际需要定：`model`、`input`、`voice` 必填，其余字段按允许清单校验。
+ * 语音合成校验口径对齐源项目 `api/tts.rs`：`model`、`input` 必填且有长度上限，
+ * `voice` 可缺省（只校验类型），`speed` 必须是 JSON 数字；其余字段原样保留供上游扩展。
  */
 class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerConfig) {
 
@@ -68,7 +68,8 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
             )
 
             val mime = audio.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
-                ?: mimeFor(payload.str("response_format"))
+                ?: "audio/wav"
+            call.response.header(HttpHeaders.CacheControl, "no-store")
             call.response.header(HttpHeaders.ContentType, mime)
             call.respondBytes(audio.bytes, ContentType.parse(mime))
             record(requestId, startedAt, model, tracker, true, 200, null, auth)
@@ -177,65 +178,48 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
     // ───────────────────────── 请求校验 ─────────────────────────
 
     internal fun validate(payload: JsonObject): JsonObject {
-        val input = (payload["input"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?.takeIf { it.isNotEmpty() }
-            ?: throw GatewayError.badRequest("input 必须是非空字符串")
-        if (input.length > MAX_INPUT_CHARS) throw GatewayError.badRequest("input 最多 $MAX_INPUT_CHARS 个字符")
-
         val model = (payload["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
         if (model.isEmpty()) throw GatewayError.badRequest("model 必须是非空字符串")
-
-        val voice = payload["voice"]?.takeIf { it !is JsonNull }
-        if (voice !is JsonPrimitive || !voice.isString || voice.content.isEmpty()) {
-            throw GatewayError.badRequest("voice 必须是非空字符串")
+        if (model.charCount() > MAX_MODEL_CHARS) {
+            throw GatewayError.badRequest("model 最多 $MAX_MODEL_CHARS 个字符")
         }
-        if (voice.content.length > MAX_VOICE_CHARS) throw GatewayError.badRequest("voice 最多 $MAX_VOICE_CHARS 个字符")
 
-        checkEnum(payload, "response_format", FORMATS)
-        checkEnum(payload, "stream_format", setOf("audio"))
+        val input = when (val raw = payload["input"]) {
+            null -> throw GatewayError.badRequest("input 是必填字段")
+            is JsonPrimitive -> {
+                if (!raw.isString) throw GatewayError.badRequest("input 必须是字符串")
+                raw.content
+            }
+            else -> throw GatewayError.badRequest("input 必须是字符串")
+        }
+        if (input.isBlank()) throw GatewayError.badRequest("input 不能为空字符串")
+        if (input.charCount() > MAX_INPUT_CHARS) {
+            throw GatewayError.badRequest("input 最多 $MAX_INPUT_CHARS 个字符")
+        }
+
+        val voice = payload["voice"]
+        if (voice != null && voice !is JsonNull && (voice !is JsonPrimitive || !voice.isString)) {
+            throw GatewayError.badRequest("voice 必须是字符串")
+        }
 
         val speed = payload["speed"]?.takeIf { it !is JsonNull }
         if (speed != null) {
-            val value = (speed as? JsonPrimitive)?.content?.toDoubleOrNull()
-            if (value == null || value < 0.25 || value > 4.0) {
-                throw GatewayError.badRequest("speed 必须是 0.25 到 4.0 之间的数字")
+            val number = (speed as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()
+            if (number == null || number < 0.25 || number > 4.0) {
+                throw GatewayError.badRequest("speed 必须是 0.25 ~ 4.0 之间的数字")
             }
         }
 
-        val instructions = payload["instructions"]?.takeIf { it !is JsonNull }
-        if (instructions != null) {
-            val text = (instructions as? JsonPrimitive)?.takeIf { it.isString }?.content
-                ?: throw GatewayError.badRequest("instructions 必须是字符串")
-            if (text.length > MAX_INSTRUCTIONS_CHARS) {
-                throw GatewayError.badRequest("instructions 最多 $MAX_INSTRUCTIONS_CHARS 个字符")
-            }
-        }
-
-        payload.keys.firstOrNull { it !in SUPPORTED_FIELDS }?.let {
-            throw GatewayError.badRequest("当前语音合成不支持参数 $it")
-        }
-
-        var result = payload
-        result = result.copyWith("model", JsonPrimitive(model))
-        if (result["response_format"] == null || result["response_format"] is JsonNull) {
-            result = result.copyWith("response_format", JsonPrimitive("mp3"))
-        }
-        return result
+        return payload.copyWith("model", JsonPrimitive(model))
     }
+
+    /** Rust `chars().count()` 按 Unicode 标量（码点）计数；Kotlin 的 `length` 是 UTF-16 码元。 */
+    private fun String.charCount(): Int = codePointCount(0, length)
 
     private fun checkEnum(payload: JsonObject, field: String, allowed: Set<String>) {
         val value = payload[field]?.takeIf { it !is JsonNull } ?: return
         val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
         if (text !in allowed) throw GatewayError.badRequest("$field 必须是 ${allowed.joinToString(" 或 ")}")
-    }
-
-    private fun mimeFor(format: String?): String = when (format) {
-        "opus" -> "audio/ogg"
-        "aac" -> "audio/aac"
-        "flac" -> "audio/flac"
-        "wav" -> "audio/wav"
-        "pcm" -> "audio/pcm"
-        else -> "audio/mpeg"
     }
 
     // ───────────────────────── 语音转写 ─────────────────────────
@@ -339,20 +323,13 @@ class AudioEndpoints(private val deps: GatewayDeps, private val config: ServerCo
     }
 
     companion object {
-        const val MAX_INPUT_CHARS = 4_096
-        const val MAX_VOICE_CHARS = 64
-        const val MAX_INSTRUCTIONS_CHARS = 8_192
+        const val MAX_MODEL_CHARS = 256
+        const val MAX_INPUT_CHARS = 20_000
         const val MAX_AUDIO_BYTES = 25 * 1024 * 1024
         const val MAX_LANGUAGE_CHARS = 64
         const val MAX_PROMPT_CHARS = 1_024
 
-        private val FORMATS = setOf("mp3", "opus", "aac", "flac", "wav", "pcm")
-
         private val TRANSCRIPTION_FORMATS = setOf("json", "text", "srt", "verbose_json", "vtt")
-
-        private val SUPPORTED_FIELDS = setOf(
-            "model", "input", "voice", "response_format", "speed", "instructions", "stream_format", "user",
-        )
 
         private val TRANSCRIPTION_FIELDS = setOf("model", "language", "prompt", "response_format", "temperature")
 

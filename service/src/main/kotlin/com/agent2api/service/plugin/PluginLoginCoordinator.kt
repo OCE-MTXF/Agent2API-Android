@@ -157,6 +157,9 @@ class PluginLoginCoordinator(
         val (provider, flowId) = lastFlow ?: return
         lastFlow = null
         flow.cancel(provider, flowId)
+        LoginInteractions.remove(flowId)
+        // 取消后必须释放宿主侧的本机回调监听与步骤缓存，否则 127.0.0.1 端口会一直占用。
+        PluginLoginHost.end(provider)
     }
 
     /**

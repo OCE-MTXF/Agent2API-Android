@@ -1,5 +1,7 @@
 package com.agent2api.http
 
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
@@ -39,7 +41,9 @@ data class UpstreamProxy(
     fun describe(): String {
         val auth = if (username != null) "$username@" else ""
         val scheme = if (type == Proxy.Type.SOCKS) "socks5" else "http"
-        return "$scheme://$auth${address.hostString}:${address.port}"
+        // IPv6 字面量在展示时需要方括号；InetSocketAddress.hostString 为裸地址。
+        val host = if (address.hostString.contains(':')) "[${address.hostString}]" else address.hostString
+        return "$scheme://$auth$host:${address.port}"
     }
 
     companion object {
@@ -54,8 +58,14 @@ data class UpstreamProxy(
             if (scheme !in SCHEMES) {
                 throw IllegalArgumentException("暂不支持的上游代理协议：$scheme（仅支持 http / socks5 / socks5h）")
             }
-            val host = uri.host?.takeIf { it.isNotBlank() }
+            val rawHost = uri.host?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("上游代理地址缺少主机名：$text")
+            // Java URI 对 IPv6 字面量保留方括号（`[::1]`），InetSocketAddress 需要裸地址。
+            val host = if (rawHost.startsWith("[") && rawHost.endsWith("]")) {
+                rawHost.substring(1, rawHost.length - 1)
+            } else {
+                rawHost
+            }
             if (host.any { it.isWhitespace() }) {
                 throw IllegalArgumentException("上游代理主机名不能包含空白：$text")
             }
@@ -85,7 +95,7 @@ data class UpstreamProxy(
                 // socks5h：主机名交给代理远端解析，避免本机 DNS 污染（与桌面版同口径）。
                 InetSocketAddress.createUnresolved(host, port)
             } else {
-                InetSocketAddress(host, port)
+                resolvedPreservingLiteral(host, port)
             }
             return UpstreamProxy(
                 type = if (socks) Proxy.Type.SOCKS else Proxy.Type.HTTP,
@@ -96,6 +106,22 @@ data class UpstreamProxy(
         }
 
         private val SCHEMES = setOf("http", "socks5", "socks5h")
+
+        /**
+         * 与 `InetSocketAddress(host, port)` 等价（立即解析、非 unresolved），但 IPv6 字面量保留用户输入的写法：
+         * JDK 的 `InetSocketAddress(String, int)` 会经 `Inet6Address.getHostAddress()` 把 `2001:db8::1` 展开成
+         * `2001:db8:0:0:0:0:0:1`，`hostString` 与 `describe()` 随之失真。字面量改由字节重建 `InetAddress`
+         * 并传入原始文本作为 hostname，既完成解析又保持压缩形式，与桌面版「存裸地址、展示加方括号」一致（egress.rs）。
+         */
+        private fun resolvedPreservingLiteral(host: String, port: Int): InetSocketAddress {
+            if (host.contains(':')) {
+                val literal = runCatching { InetAddress.getByName(host) }.getOrNull()
+                if (literal is Inet6Address) {
+                    return InetSocketAddress(InetAddress.getByAddress(host, literal.address), port)
+                }
+            }
+            return InetSocketAddress(host, port)
+        }
 
         private fun decode(text: String): String =
             runCatching { java.net.URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }.getOrDefault(text)

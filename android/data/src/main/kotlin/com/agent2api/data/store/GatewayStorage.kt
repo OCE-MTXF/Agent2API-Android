@@ -1,5 +1,6 @@
 package com.agent2api.data.store
 
+import androidx.room.withTransaction
 import com.agent2api.core.AccountRecord
 import com.agent2api.core.AccountStore
 import com.agent2api.core.GatewayJson
@@ -179,10 +180,14 @@ class GatewayStorage(
                 promptTokens = stat.promptTokens,
                 completionTokens = stat.completionTokens,
                 totalTokens = stat.totalTokens,
+                cacheReadTokens = stat.cacheReadTokens,
+                cacheCreationTokens = stat.cacheCreationTokens,
                 durationMs = stat.durationMs,
                 errorType = stat.errorType,
                 errorMessage = stat.errorMessage,
                 attempts = stat.attempts,
+            apiKeyId = stat.apiKeyId,
+            apiKeyName = stat.apiKeyName,
             ),
         )
         val day = DAY_FORMAT.format(Instant.ofEpochMilli(stat.tsMs).atZone(ZoneOffset.UTC))
@@ -195,6 +200,8 @@ class GatewayStorage(
                 promptTokens = (existing?.promptTokens ?: 0) + stat.promptTokens,
                 completionTokens = (existing?.completionTokens ?: 0) + stat.completionTokens,
                 totalTokens = (existing?.totalTokens ?: 0) + stat.totalTokens,
+                cacheReadTokens = (existing?.cacheReadTokens ?: 0) + stat.cacheReadTokens,
+                cacheCreationTokens = (existing?.cacheCreationTokens ?: 0) + stat.cacheCreationTokens,
             ),
         )
     }
@@ -346,6 +353,21 @@ class GatewayStorage(
         withContext(Dispatchers.IO) { db.settings().put(SettingEntity(key, value)) }
     }
 
+    /**
+     * 原子的读-改-写：在同一个 Room 事务里读取、转换并写回，避免并发读改写丢更新。
+     *
+     * `autoCheckin` 这类「读取状态 → 决策 → 写回」的键必须走这里；[transform] 收到
+     * 当前值（缺失时传 `null`），返回要写回的新值。
+     */
+    suspend fun updateSetting(key: String, transform: (String?) -> String): String =
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                val next = transform(db.settings().get(key)?.value)
+                db.settings().put(SettingEntity(key, next))
+                next
+            }
+        }
+
     // ───────────────────────── 网关 Key ─────────────────────────
 
     /** 新建网关 Key，返回**只展示一次**的明文 Key。 */
@@ -370,6 +392,52 @@ class GatewayStorage(
         }
         refresh()
         return plaintext
+    }
+
+    /** 备份恢复：用备份里的明文令牌原样入库（保留名称 / 名单 / 过期时间）。 */
+    suspend fun importApiKey(
+        name: String,
+        plaintext: String,
+        scopeModels: List<String>?,
+        enabled: Boolean,
+        expiresAt: Long?,
+    ) {
+        withContext(Dispatchers.IO) {
+            db.apiKeys().insert(
+                GatewayApiKeyEntity(
+                    name = name.take(120),
+                    keyCipher = secrets.seal(SecretScope.GATEWAY_API_KEY, plaintext.toByteArray()),
+                    keyPreview = if (plaintext.length <= 12) plaintext else plaintext.take(8) + "…" + plaintext.takeLast(4),
+                    scopeModelsJson = scopeModels?.let { GatewayJson.encodeToString(JsonArray.serializer(), JsonArray(it.map(::JsonPrimitive))) },
+                    enabled = enabled,
+                    expiresAt = expiresAt,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+        refresh()
+    }
+
+    suspend fun updateApiKey(
+        id: Long,
+        name: String,
+        scopeModels: List<String>?,
+        expiresAt: Long?,
+    ) {
+        withContext(Dispatchers.IO) {
+            val dao = db.apiKeys()
+            val current = dao.all().firstOrNull { it.id == id } ?: return@withContext
+            dao.update(
+                current.copy(
+                    name = name,
+                    scopeModelsJson = scopeModels?.let {
+                        GatewayJson.encodeToString(JsonArray.serializer(), JsonArray(it.map(::JsonPrimitive)))
+                    },
+                    expiresAt = expiresAt,
+                ),
+            )
+        }
+        refresh()
     }
 
     suspend fun setApiKeyEnabled(id: Long, enabled: Boolean) {

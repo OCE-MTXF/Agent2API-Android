@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,9 +36,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agent2api.core.GatewaySettingKeys
+import com.agent2api.http.UpstreamProxy
 import com.agent2api.http.defaultUpstreamHttp
 import com.agent2api.service.GatewayForegroundService
 import com.agent2api.service.GatewayStatus
+import com.agent2api.service.BackupService
 import com.agent2api.service.UsageReporter
 import kotlinx.coroutines.launch
 
@@ -48,18 +51,58 @@ fun SettingsScreen() {
     val context = LocalContext.current
     val status by GatewayStatus.state.collectAsStateWithLifecycle()
 
-    var port by remember { mutableStateOf("3065") }
-    var allowLan by remember { mutableStateOf(false) }
-    var autoStart by remember { mutableStateOf(false) }
-    var keepalive by remember { mutableStateOf("15") }
-    var retention by remember { mutableStateOf("30") }
-    var cloudEnabled by remember { mutableStateOf(false) }
-    var cloudUrl by remember { mutableStateOf("") }
-    var cloudToken by remember { mutableStateOf("") }
-    var cloudInterval by remember { mutableStateOf(UsageReporter.DEFAULT_INTERVAL_MINUTES.toString()) }
+    var port by rememberSaveable { mutableStateOf("3065") }
+    var allowLan by rememberSaveable { mutableStateOf(false) }
+    var autoStart by rememberSaveable { mutableStateOf(false) }
+    var keepalive by rememberSaveable { mutableStateOf("15") }
+    var retention by rememberSaveable { mutableStateOf("30") }
+    var cloudEnabled by rememberSaveable { mutableStateOf(false) }
+    var cloudUrl by rememberSaveable { mutableStateOf("") }
+    var cloudToken by rememberSaveable { mutableStateOf("") }
+    var cloudInterval by rememberSaveable { mutableStateOf(UsageReporter.DEFAULT_INTERVAL_MINUTES.toString()) }
     var cloudStatus by remember { mutableStateOf("") }
     var reporting by remember { mutableStateOf(false) }
+    var proxyUrl by rememberSaveable { mutableStateOf("") }
+    var saveStatus by remember { mutableStateOf("") }
+    var backupStatus by remember { mutableStateOf("") }
+    var restoring by remember { mutableStateOf(false) }
     var version by remember { mutableIntStateOf(0) }
+
+    val backupExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            backupStatus = try {
+                val text = BackupService.exportBackup(storage)
+                context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    ?: error("无法写入所选文件")
+                "已导出（${text.length} 字符）。文件含明文令牌与凭据，请妥善保管。"
+            } catch (error: Exception) {
+                "导出失败：${error.message}"
+            }
+        }
+    }
+
+    val backupImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            restoring = true
+            backupStatus = try {
+                val text = context.contentResolver.openInputStream(uri)?.use {
+                    String(it.readBytes(), Charsets.UTF_8)
+                } ?: error("无法读取所选文件")
+                val backup = BackupService.parse(text)
+                val report = BackupService.applyBackup(storage, backup)
+                buildString {
+                    append("已导入：账号 ${report.accounts}、Key ${report.keys}、Provider ${report.providerConfigs}、")
+                    append("模型映射 ${report.bindings}、设置 ${report.settings}；跳过重复 ${report.skipped}。")
+                }
+            } catch (error: Exception) {
+                "导入失败：${error.message}"
+            }
+            restoring = false
+            version++
+        }
+    }
 
     LaunchedEffect(version) {
         port = storage.setting(GatewaySettingKeys.PORT, "3065")
@@ -74,6 +117,7 @@ fun SettingsScreen() {
             GatewaySettingKeys.CLOUD_REPORT_INTERVAL_MINUTES,
             UsageReporter.DEFAULT_INTERVAL_MINUTES.toString(),
         )
+        proxyUrl = storage.setting(GatewaySettingKeys.UPSTREAM_PROXY_URL, "")
         val lastAt = storage.setting(GatewaySettingKeys.CLOUD_REPORT_LAST_AT, "")
         val lastResult = storage.setting(GatewaySettingKeys.CLOUD_REPORT_LAST_RESULT, "")
         cloudStatus = buildString {
@@ -155,6 +199,30 @@ fun SettingsScreen() {
             )
         }
 
+        SectionCard(title = "上游代理", subtitle = "网关访问上游与云端统计走这个出口；修改后需重启网关生效") {
+            OutlinedTextField(
+                value = proxyUrl,
+                onValueChange = { proxyUrl = it.trim() },
+                label = { Text("代理地址（如 http://host:1080 或 socks5h://host:1080，留空直连）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val proxyError = if (proxyUrl.isBlank()) null else runCatching { UpstreamProxy.parse(proxyUrl) }.exceptionOrNull()
+            Text(
+                "支持 http / socks5 / socks5h；HTTP 代理可带账号密码（http://user:pass@host:port），"
+                    + "SOCKS5 不支持账号密码，且域名交给代理远端解析（避免本机 DNS 污染）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (proxyError != null) {
+                Text(
+                    "地址有误：${proxyError.message}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+
         SectionCard(title = "后台与日志") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -225,7 +293,10 @@ fun SettingsScreen() {
                                     storage.putSetting(CLOUD_REPORT_TOKEN, cloudToken)
                                     storage.putSetting(CLOUD_REPORT_INTERVAL_MINUTES, (cloudInterval.toIntOrNull() ?: UsageReporter.DEFAULT_INTERVAL_MINUTES).toString())
                                 }
-                                UsageReporter(storage, defaultUpstreamHttp()).reportNow()
+                                UsageReporter(
+                                    storage,
+                                    defaultUpstreamHttp(runCatching { UpstreamProxy.parse(proxyUrl) }.getOrNull()),
+                                ).reportNow()
                             }.onSuccess { cloudStatus = it.message }.onFailure {
                                 cloudStatus = "上报失败：${it.message ?: it.javaClass.simpleName}"
                             }
@@ -246,11 +317,26 @@ fun SettingsScreen() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 scope.launch {
-                    storage.putSetting(GatewaySettingKeys.PORT, (port.toIntOrNull() ?: 3065).toString())
+                    val proxyError = if (proxyUrl.isBlank()) null else runCatching { UpstreamProxy.parse(proxyUrl) }.exceptionOrNull()
+                    if (proxyError != null) {
+                        saveStatus = "未保存：上游代理地址无效（${proxyError.message}）"
+                        return@launch
+                    }
+                    val portValue = port.toIntOrNull() ?: 3065
+                    if (portValue !in 1..65535) {
+                        saveStatus = "未保存：端口需为 1–65535（当前 $portValue）"
+                        return@launch
+                    }
+                    if (cloudEnabled && cloudUrl.isBlank()) {
+                        saveStatus = "未保存：已启用上报，但上报地址为空"
+                        return@launch
+                    }
+                    storage.putSetting(GatewaySettingKeys.PORT, portValue.toString())
                     storage.putSetting(GatewaySettingKeys.ALLOW_LAN, allowLan.toString())
                     storage.putSetting(GatewaySettingKeys.AUTO_START, autoStart.toString())
                     storage.putSetting(GatewaySettingKeys.KEEPALIVE_SECONDS, (keepalive.toIntOrNull() ?: 15).toString())
-                    storage.putSetting(GatewaySettingKeys.LOG_RETENTION_DAYS, (retention.toIntOrNull() ?: 30).toString())
+                    storage.putSetting(GatewaySettingKeys.LOG_RETENTION_DAYS, (retention.toIntOrNull() ?: 30).coerceAtLeast(1).toString())
+                    storage.putSetting(GatewaySettingKeys.UPSTREAM_PROXY_URL, proxyUrl)
                     storage.putSetting(GatewaySettingKeys.CLOUD_REPORT_ENABLED, cloudEnabled.toString())
                     storage.putSetting(GatewaySettingKeys.CLOUD_REPORT_URL, cloudUrl)
                     storage.putSetting(GatewaySettingKeys.CLOUD_REPORT_TOKEN, cloudToken)
@@ -258,16 +344,47 @@ fun SettingsScreen() {
                         GatewaySettingKeys.CLOUD_REPORT_INTERVAL_MINUTES,
                         (cloudInterval.toIntOrNull() ?: UsageReporter.DEFAULT_INTERVAL_MINUTES).toString(),
                     )
+                    saveStatus = if (GatewayStatus.state.value.running) "已保存；重启网关后代理生效" else "已保存"
                     version++
                 }
             }) { Text("保存设置") }
             TextButton(onClick = { version++ }) { Text("重新读取") }
         }
+        if (saveStatus.isNotBlank()) {
+            Text(
+                saveStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        SectionCard(title = "备份与恢复") {
+            Text(
+                "导出账号（含凭据）、网关 Key（含明文令牌）、Provider 配置、模型映射与关键设置到一份 JSON 文件；"
+                    + "导入时账号/Key 按名称或令牌去重，已存在的不会覆盖。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { backupExport.launch("agent2api-backup.json") }) { Text("导出备份") }
+                OutlinedButton(enabled = !restoring, onClick = { backupImport.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
+                    Text(if (restoring) "导入中…" else "导入备份")
+                }
+            }
+            if (backupStatus.isNotBlank()) {
+                Text(
+                    backupStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
 
         SectionCard(title = "说明") {
             Text(
                 "网关仅在 App 进程内运行；被系统回收后若自启开启会尝试恢复。"
-                    + "桌面端 Agent2API 的插件体系（WASM）在 Android 上不可用，这里只保留 OpenAI 兼容转发与多账号轮转。",
+                    + "提供商插件（WASM）可直接在「插件」页安装并运行；"
+                    + "哪些插件能完整使用，见仓库 docs/plugin-support.md。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

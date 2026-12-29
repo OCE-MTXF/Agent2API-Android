@@ -1,9 +1,14 @@
 package com.agent2api.provider.openai
 
 import com.agent2api.core.GatewayJson
+import com.agent2api.core.DecisionProtocolCodec
+import com.agent2api.core.ReasoningRules
 import com.agent2api.core.SseFrame
+import com.agent2api.core.StopNormalize
+import com.agent2api.core.UsageFields
 import com.agent2api.core.arr
 import com.agent2api.core.collectText
+import com.agent2api.core.collectBytes
 import com.agent2api.core.int
 import com.agent2api.core.long
 import com.agent2api.core.obj
@@ -11,6 +16,11 @@ import com.agent2api.core.str
 import com.agent2api.core.toSseFrames
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ChatRequestPlan
+import com.agent2api.provider.DecisionProtocol
+import com.agent2api.provider.DecisionRequest
+import com.agent2api.provider.EmbeddingsRequest
+import com.agent2api.provider.ImageEditRequest
+import com.agent2api.provider.ImageGenerationRequest
 import com.agent2api.provider.ModelDescriptor
 import com.agent2api.provider.OutboundRequest
 import com.agent2api.provider.ProviderAdapter
@@ -25,6 +35,11 @@ import com.agent2api.provider.ProviderId
 import com.agent2api.provider.ProviderResponse
 import com.agent2api.provider.ProviderUsage
 import com.agent2api.provider.RequestPolicy
+import com.agent2api.provider.RerankRequest
+import com.agent2api.provider.SpeechAudio
+import com.agent2api.provider.SpeechRequest
+import com.agent2api.provider.TranscriptionRequest
+import com.agent2api.provider.TranscriptionResult
 import com.agent2api.provider.ToolCall
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
@@ -92,12 +107,49 @@ class OpenAiCompatProvider(
     }
 
     override suspend fun buildChatRequest(req: ChatRequest, ctx: ProviderContext): ChatRequestPlan {
+        // 上游 v3.7.6：所有 Chat 请求在进入各协议适配器前先归一顶层 stop 形态
+        // （单字符串 -> 数组；空串 / 空数组 / 全空项数组移除；非空数组保持原样）。
+        val stopNormalized = StopNormalize.normalize(req.payload) ?: req.payload
+        // 上游 v3.7.6（issue #928，`upstream/payload.rs::send_body` →
+        // `normalize_uninjected_reasoning` → `normalize_conflicting_thinking_effort`）：
+        // 客户端同时显式传入思考开关（`thinking.type` / `enable_thinking`）与语义冲突的
+        // 思考档位（`reasoning_effort` 等）时，以开关为准移除冲突档位，避免上游 400。
+        // 上游对内置家与自定义家一视同仁（`custom_stateful.rs` 的自定义路径同样先过
+        // `send_body`），且仅在映射「未注入」档位时生效 —— Android 没有档位注入实现，
+        // 等价于恒为未注入，因此对所有协议分支（openai / anthropic / responses）统一归一；
+        // 语音 / 嵌入 / 图片等非 Chat 请求走各自的 payload，不经此处（对应上游
+        // `send_body` 顶部对 images/embeddings/tts/rerank/decisions 的提前返回）。
+        val payload = ReasoningRules.normalizeConflictingThinkingEffort(stopNormalized)?.value ?: stopNormalized
         val body = buildJsonObject {
-            req.payload.forEach { (k, v) ->
+            payload.forEach { (k, v) ->
                 if (k != "stream" && k != "model") put(k, v)
             }
             put("model", ctx.upstreamModel)
             put("stream", req.stream)
+        }
+        if (protocolOf(ctx.config) == AnthropicUpstream.PROTOCOL) {
+            val headers = anthropicHeaders(ctx.credentials, ctx.config).toMutableMap()
+            headers["Content-Type"] = "application/json"
+            headers["Accept"] = if (req.stream) "text/event-stream" else "application/json"
+            return ChatRequestPlan(
+                url = AnthropicUpstream.endpoint(ctx.config.baseUrl ?: ctx.config.settingString("baseUrl")),
+                headers = headers,
+                body = AnthropicUpstream.requestBody(body),
+                responseKind = UpstreamResponseKind.CHAT,
+                policy = RequestPolicy(),
+            )
+        }
+        if (protocolOf(ctx.config) == ResponsesUpstream.PROTOCOL) {
+            val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+            headers["Content-Type"] = "application/json"
+            headers["Accept"] = if (req.stream) "text/event-stream" else "application/json"
+            return ChatRequestPlan(
+                url = ResponsesUpstream.endpoint(ctx.config.baseUrl ?: ctx.config.settingString("baseUrl")),
+                headers = headers,
+                body = ResponsesUpstream.requestBody(body),
+                responseKind = UpstreamResponseKind.CHAT,
+                policy = RequestPolicy(),
+            )
         }
         val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
         headers["Content-Type"] = "application/json"
@@ -126,6 +178,52 @@ class OpenAiCompatProvider(
             val text = response.body.collectText()
             throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
         }
+        if (protocolOf(ctx.config) == AnthropicUpstream.PROTOCOL) {
+            if (contentType.isNotBlank() && !contentType.contains("text/event-stream", ignoreCase = true)) {
+                val parsed = AnthropicUpstream.parseResponse(response.body.collectText())
+                parsed.reasoning?.takeIf { it.isNotEmpty() }?.let { emit(ProviderChunk.Reasoning(it)) }
+                parsed.content?.takeIf { it.isNotEmpty() }?.let { emit(ProviderChunk.Text(it)) }
+                parsed.toolCalls.forEachIndexed { index, call ->
+                    emit(ProviderChunk.ToolCallDelta(index, call.id, call.name, call.arguments))
+                }
+                parsed.usage?.let { emit(it.asChunk()) }
+                emit(ProviderChunk.Finish(parsed.finishReason ?: "stop"))
+                return@flow
+            }
+            val decoder = AnthropicUpstream.StreamDecoder()
+            var sawFinish = false
+            response.body.toSseFrames().collect { frame ->
+                for (chunk in decoder.decode(frame.event, frame.data)) {
+                    if (chunk is ProviderChunk.Finish) sawFinish = true
+                    emit(chunk)
+                }
+            }
+            if (!sawFinish) decoder.closing().forEach { emit(it) }
+            return@flow
+        }
+        if (protocolOf(ctx.config) == ResponsesUpstream.PROTOCOL) {
+            if (contentType.isNotBlank() && !contentType.contains("text/event-stream", ignoreCase = true)) {
+                val parsed = ResponsesUpstream.parseResponse(response.body.collectText())
+                parsed.reasoning?.takeIf { it.isNotEmpty() }?.let { emit(ProviderChunk.Reasoning(it)) }
+                parsed.content?.takeIf { it.isNotEmpty() }?.let { emit(ProviderChunk.Text(it)) }
+                parsed.toolCalls.forEach { call ->
+                    emit(ProviderChunk.ToolCallDelta(call.index, call.id, call.name, call.arguments))
+                }
+                parsed.usage?.let { emit(it.asChunk()) }
+                emit(ProviderChunk.Finish(parsed.finishReason ?: "stop"))
+                return@flow
+            }
+            val decoder = ResponsesUpstream.StreamDecoder()
+            var sawFinish = false
+            response.body.toSseFrames().collect { frame ->
+                for (chunk in decoder.decode(frame.event, frame.data)) {
+                    if (chunk is ProviderChunk.Finish) sawFinish = true
+                    emit(chunk)
+                }
+            }
+            if (!sawFinish) emit(ProviderChunk.Finish("stop"))
+            return@flow
+        }
         if (contentType.isNotBlank() && !contentType.contains("text/event-stream", ignoreCase = true)) {
             // 上游忽略 stream 参数返回普通 JSON：按非流式响应拆成 chunk。
             val parsed = parseCompletionJson(response.body.collectText())
@@ -134,7 +232,7 @@ class OpenAiCompatProvider(
             parsed.toolCalls.forEachIndexed { index, call ->
                 emit(ProviderChunk.ToolCallDelta(index, call.id, call.name, call.arguments))
             }
-            parsed.usage?.let { emit(ProviderChunk.Usage(it.promptTokens, it.completionTokens, it.totalTokens)) }
+            parsed.usage?.let { emit(it.asChunk()) }
             emit(ProviderChunk.Finish(parsed.finishReason ?: if (parsed.toolCalls.isNotEmpty()) "tool_calls" else "stop"))
             return@flow
         }
@@ -155,7 +253,412 @@ class OpenAiCompatProvider(
         if (response.status !in 200..299) {
             throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
         }
+        if (protocolOf(ctx.config) == AnthropicUpstream.PROTOCOL) return AnthropicUpstream.parseResponse(text)
+        if (protocolOf(ctx.config) == ResponsesUpstream.PROTOCOL) return ResponsesUpstream.parseResponse(text)
         return parseCompletionJson(text)
+    }
+
+    /**
+     * `POST {apiRoot}/embeddings`：只支持 OpenAI 协议的上游。
+     *
+     * Anthropic / Responses 协议没有嵌入端点，直接声明不支持（网关层回 501），
+     * 避免把它们当成 OpenAI 端点硬打一个 404 回来。
+     */
+    override fun supportsEmbeddings(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun embeddings(req: EmbeddingsRequest, ctx: ProviderContext): JsonObject {
+        val body = buildJsonObject {
+            req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
+            put("model", ctx.upstreamModel)
+        }
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/embeddings",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /** 重排端点同样是 OpenAI 兼容族（`/rerank`，Jina/Cohere 风格），Anthropic/Responses 协议不支持。 */
+    override fun supportsRerank(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun rerank(req: RerankRequest, ctx: ProviderContext): JsonObject {
+        val body = buildJsonObject {
+            req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
+            put("model", ctx.upstreamModel)
+        }
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/rerank",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /**
+     * 决策模型（Decisions / System One）走自定义上游的 `/decisions` 或 `/systemone` 端点，
+     * 与重排一样只支持 OpenAI 兼容族（Anthropic / Responses 协议不支持）。
+     */
+    override fun supportsDecisions(config: ProviderConfig): Boolean =
+        DecisionProtocol.fromCustomProtocol(protocolOf(config)) != null
+
+    override suspend fun decisions(req: DecisionRequest, ctx: ProviderContext): JsonObject {
+        val upstreamProtocol = DecisionProtocol.fromCustomProtocol(protocolOf(ctx.config))
+            ?: throw UpstreamException(501, "上游协议 ${protocolOf(ctx.config)} 不支持决策接口")
+        val requestedModel = (req.payload["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        val translated = DecisionProtocolCodec.translateRequest(
+            body = req.payload,
+            client = req.clientProtocol,
+            upstream = upstreamProtocol,
+            wireModel = ctx.upstreamModel,
+        )
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        if (upstreamProtocol == DecisionProtocol.SYSTEM_ONE) {
+            val base = DecisionUpstream.decisionBase(ctx.config).lowercase()
+            if (DecisionUpstream.isVolcengineArk(base, ctx.config)) {
+                headers["ark-beta-systemone-api"] = "true"
+            }
+        }
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = DecisionUpstream.endpointUrl(ctx.config, upstreamProtocol),
+                headers = headers,
+                body = translated.payload.toString(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val body = runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+        if (body["error"] != null && body["error"] !is JsonNull) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching {
+            DecisionProtocolCodec.translateResponse(body, translated.context, requestedModel)
+        }.getOrElse { error ->
+            throw UpstreamException(502, error.message ?: "上游决策响应解析失败")
+        }
+    }
+
+    /** 图片生成走 OpenAI 兼容的 `/images/generations`；Anthropic/Responses 协议不支持。 */
+    override fun supportsImageGeneration(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun generateImages(req: ImageGenerationRequest, ctx: ProviderContext): JsonObject {
+        val body = buildJsonObject {
+            req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
+            put("model", ctx.upstreamModel)
+        }
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/images/generations",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /** 图片编辑走 OpenAI 兼容的 multipart `/images/edits`；Anthropic/Responses 协议不支持。 */
+    override fun supportsImageEditing(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    /**
+     * 语音合成：`openai` 走 OpenAI 兼容 `/audio/speech`；`tts` 是同一路径的透传协议；
+     * `gemini_tts` 翻译成 Gemini `generateContent` 并解码 inlineData 音频。
+     * Anthropic / Responses 协议不支持。
+     */
+    override fun supportsSpeech(config: ProviderConfig): Boolean =
+        protocolOf(config) in setOf("openai", "tts", "gemini_tts")
+
+    override suspend fun speech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        return when (protocolOf(ctx.config)) {
+            "gemini_tts" -> geminiSpeech(req, ctx)
+            "tts" -> passthroughSpeech(req, ctx)
+            else -> openAiSpeech(req, ctx)
+        }
+    }
+
+    /** 既有的 OpenAI 兼容语音路径，保持请求体透传及原始 Content-Type 不变。 */
+    private suspend fun openAiSpeech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        val body = buildJsonObject {
+            req.payload.forEach { (k, v) -> if (k != "model") put(k, v) }
+            put("model", ctx.upstreamModel)
+        }
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "audio/*"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/audio/speech",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        if (response.status !in 200..299) {
+            val text = response.body.collectText()
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val bytes = response.body.collectBytes()
+        if (bytes.isEmpty()) throw UpstreamException(502, "上游返回了空的音频响应")
+        return SpeechAudio(bytes, response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value)
+    }
+
+    /**
+     * 上游 `tts` 透传协议：URL 直接用配置的 baseUrl（不再补 `/v1`），
+     * 校验并裁剪 input，仅保留合法 speed、非空 voice、非 null 的未知顶层字段；
+     * `stream` / `_wb_` 内部字段不透传。响应只保留音频 MIME 主类型（缺省 `audio/wav`）。
+     */
+    private suspend fun passthroughSpeech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        val model = ctx.upstreamModel.trim()
+        if (model.isEmpty()) throw UpstreamException(400, "model 必须是非空字符串")
+        val input = (req.payload["input"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+        if (input.isEmpty()) throw UpstreamException(400, "input 不能为空")
+        val voice = (req.payload["voice"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val speed = (req.payload["speed"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()
+        val extras = req.payload.filter { (key, value) ->
+            key != "model" && key != "input" && key != "voice" && key != "speed" && key != "stream" &&
+                !key.startsWith("_wb_") && value !is JsonNull
+        }
+        val body = buildJsonObject {
+            put("model", model)
+            put("input", input)
+            if (!voice.isNullOrBlank()) put("voice", voice)
+            if (speed != null && speed in 0.25..4.0) put("speed", speed)
+            extras.forEach { (key, value) -> put(key, value) }
+        }
+        val baseUrl = speechBaseUrl(ctx.config)
+            ?: throw UpstreamException(400, "该自定义提供商没有可用的 baseUrl（提供商与账号上都没有配置）")
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "audio/*"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = "$baseUrl/audio/speech",
+                headers = headers,
+                body = body.toString(),
+            ),
+        )
+        if (response.status !in 200..299) {
+            val text = response.body.collectText()
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val bytes = response.body.collectBytes()
+        if (bytes.isEmpty()) throw UpstreamException(502, "上游语音合成返回了空音频")
+        val contentType = response.headers.entries
+            .firstOrNull { it.key.equals("content-type", true) }?.value
+            ?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "audio/wav"
+        return SpeechAudio(bytes, contentType)
+    }
+
+    /**
+     * 上游 `gemini_tts` 翻译协议：POST Gemini `generateContent`，从
+     * `candidates[0].content.parts[].inlineData.data` 解出 base64 音频；裸 PCM 包成 WAV，
+     * 已有 wav/mp3 原样返回。原生 Gemini 地址只发 `x-goog-api-key`（带 Bearer 会被拒绝），
+     * 第三方代理则同时带 Bearer 与 `x-goog-api-key`。
+     */
+    private suspend fun geminiSpeech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio {
+        val model = ctx.upstreamModel.trim()
+        if (model.isEmpty()) throw UpstreamException(400, "model 必须是非空字符串")
+        val input = (req.payload["input"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+        if (input.isEmpty()) throw UpstreamException(400, "input 不能为空")
+        val voice = (req.payload["voice"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val baseUrl = speechBaseUrl(ctx.config)
+            ?: throw UpstreamException(400, "该自定义提供商没有可用的 baseUrl（提供商与账号上都没有配置）")
+        val outbound = JsonObject(GeminiSpeech.buildRequest(model, input, voice) - "model")
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = GeminiSpeech.endpoint(baseUrl, model),
+                headers = geminiSpeechHeaders(ctx.credentials, ctx.config, baseUrl),
+                body = outbound.toString(),
+            ),
+        )
+        if (response.status !in 200..299) {
+            val text = response.body.collectText()
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val text = response.body.collectText()
+        val payload = runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游语音合成响应不是有效 JSON")
+        if (payload["error"] != null && payload["error"] !is JsonNull) {
+            val detail = ((payload["error"] as? JsonObject)?.get("message") as? JsonPrimitive)
+                ?.takeIf { it.isString }?.content ?: "上游语音合成接口返回错误"
+            throw UpstreamException(502, detail, response.headers, retryAfter(response.headers))
+        }
+        val audio = try {
+            GeminiSpeech.extractAudio(payload)
+        } catch (error: GeminiSpeechException) {
+            throw UpstreamException(502, error.message ?: "上游语音合成失败")
+        }
+        val (bytes, contentType) = GeminiSpeech.toPlayable(audio.first, audio.second)
+        return SpeechAudio(bytes, contentType)
+    }
+
+    /** 语音转写走 OpenAI 兼容的 multipart `/audio/transcriptions`；Anthropic/Responses 协议不支持。 */
+    override fun supportsTranscription(config: ProviderConfig): Boolean = protocolOf(config) == "openai"
+
+    override suspend fun transcribe(req: TranscriptionRequest, ctx: ProviderContext): TranscriptionResult {
+        val boundary = "----agent2api" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val out = java.io.ByteArrayOutputStream()
+        fun line(text: String) = out.write((text + "\r\n").toByteArray(Charsets.UTF_8))
+        fun textPart(name: String, value: String) {
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"$name\"")
+            line("")
+            line(value)
+        }
+
+        textPart("model", ctx.upstreamModel)
+        req.fields.forEach { (key, value) ->
+            if (key == "model") return@forEach
+            val text = (value as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: value.toString()
+            textPart(key, text)
+        }
+        line("--$boundary")
+        line("Content-Disposition: form-data; name=\"file\"; filename=\"${req.file.filename.replace("\"", "")}\"")
+        line("Content-Type: ${req.file.contentType ?: "application/octet-stream"}")
+        line("")
+        out.write(req.file.bytes)
+        line("")
+        line("--$boundary--")
+        line("")
+
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "multipart/form-data; boundary=$boundary"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/audio/transcriptions",
+                headers = headers,
+                bodyBytes = out.toByteArray(),
+            ),
+        )
+        if (response.status !in 200..299) {
+            val text = response.body.collectText()
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        val bytes = response.body.collectBytes()
+        if (bytes.isEmpty()) throw UpstreamException(502, "上游返回了空的转写响应")
+        return TranscriptionResult(
+            bytes,
+            response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value,
+        )
+    }
+
+    override suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject {
+        val boundary = "----agent2api" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val out = java.io.ByteArrayOutputStream()
+        fun line(text: String) = out.write((text + "\r\n").toByteArray(Charsets.UTF_8))
+        fun field(name: String, value: String) {
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"$name\"")
+            line("")
+            line(value)
+        }
+        fun file(name: String, filename: String, mime: String, bytes: ByteArray) {
+            line("--$boundary")
+            line("Content-Disposition: form-data; name=\"$name\"; filename=\"$filename\"")
+            line("Content-Type: $mime")
+            line("")
+            out.write(bytes)
+            line("")
+        }
+
+        val images = req.payload["images"] as? JsonArray ?: JsonArray(emptyList())
+        val imageField = if (images.size > 1) "image[]" else "image"
+        for ((index, element) in images.withIndex()) {
+            val url = ((element as? JsonObject)?.get("image_url") as? JsonPrimitive)?.content ?: continue
+            val decoded = decodeDataUrl(url)
+            if (decoded == null) {
+                field("images", url)
+            } else {
+                file(imageField, "image$index.${decoded.first}", decoded.second, decoded.third)
+            }
+        }
+        for ((key, value) in req.payload) {
+            if (key == "images") continue
+            val text = if (key == "model") {
+                ctx.upstreamModel
+            } else {
+                when (value) {
+                    is JsonPrimitive -> value.content
+                    else -> value.toString()
+                }
+            }
+            field(key, text)
+        }
+        line("--$boundary--")
+
+        val headers = authHeaders(ctx.credentials, ctx.config).toMutableMap()
+        headers["Content-Type"] = "multipart/form-data; boundary=$boundary"
+        headers["Accept"] = "application/json"
+        val response = http.execute(
+            OutboundRequest(
+                method = "POST",
+                url = apiRoot(ctx.config) + "/images/edits",
+                headers = headers,
+                bodyBytes = out.toByteArray(),
+            ),
+        )
+        val text = response.body.collectText()
+        if (response.status !in 200..299) {
+            throw UpstreamException(response.status, text, response.headers, retryAfter(response.headers))
+        }
+        return runCatching { GatewayJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: throw UpstreamException(502, "上游返回的不是 JSON 对象：${text.take(200)}")
+    }
+
+    /** `data:image/png;base64,...` → (扩展名, MIME, 字节)；非 data URL 返回 null。 */
+    private fun decodeDataUrl(url: String): Triple<String, String, ByteArray>? {
+        if (!url.startsWith("data:")) return null
+        val comma = url.indexOf(',')
+        if (comma < 0) return null
+        val meta = url.substring("data:".length, comma)
+        if (!meta.endsWith(";base64")) return null
+        val mime = meta.substringBefore(';').takeIf { it.startsWith("image/") } ?: return null
+        val bytes = runCatching { java.util.Base64.getDecoder().decode(url.substring(comma + 1)) }.getOrNull()
+            ?: return null
+        val ext = mime.substringAfter('/').replace("jpeg", "jpg")
+        return Triple(ext, mime, bytes)
     }
 
     override fun classifyError(status: Int, body: String, headers: Map<String, String>): UpstreamErrorClass {
@@ -206,6 +709,50 @@ class OpenAiCompatProvider(
         val base = (config.baseUrl ?: config.settingString("baseUrl") ?: DEFAULT_BASE_URL).trim().trimEnd('/')
         val path = base.substringAfter("://", base).substringAfter('/', "")
         return if (Regex("^v\\d+").containsMatchIn(path)) base else "$base/v1"
+    }
+
+    /** 上游协议：`openai`（默认）或 `anthropic`。 */
+    private fun protocolOf(config: ProviderConfig): String =
+        (config.settingString("upstreamProtocol") ?: "openai").lowercase()
+
+    /** `tts` / `gemini_tts` 使用的原始 baseUrl（不走 OpenAI 的 `/v1` 自动补齐）。 */
+    private fun speechBaseUrl(config: ProviderConfig): String? =
+        (config.baseUrl ?: config.settingString("baseUrl"))?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Gemini 鉴权头：原生 Google 域名只发 `x-goog-api-key`，因为 Authorization: Bearer
+     * 会被当成 OAuth 凭据而报 401；第三方代理通常只认 Bearer，所以两种都带上。
+     */
+    private fun geminiSpeechHeaders(
+        credentials: ProviderCredentials,
+        config: ProviderConfig,
+        baseUrl: String,
+    ): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        headers["Content-Type"] = "application/json"
+        val apiKey = credentials.apiKey?.trim().orEmpty()
+        if (apiKey.isNotEmpty()) {
+            val host = baseUrl.lowercase()
+            val nativeGemini = host.contains("generativelanguage.googleapis.com") ||
+                host.contains("aiplatform.googleapis.com")
+            if (!nativeGemini) headers["Authorization"] = "Bearer $apiKey"
+            headers["x-goog-api-key"] = apiKey
+        }
+        (config.settings["extraHeaders"] as? JsonObject)?.forEach { (key, value) ->
+            (value as? JsonPrimitive)?.takeIf { it.isString }?.let { headers[key] = it.content }
+        }
+        return headers
+    }
+
+    /** Anthropic 风格的鉴权头：`x-api-key` + `anthropic-version`，再叠加用户自定义头。 */
+    private fun anthropicHeaders(credentials: ProviderCredentials, config: ProviderConfig): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        credentials.apiKey?.takeIf { it.isNotBlank() }?.let { headers["x-api-key"] = it }
+        headers["anthropic-version"] = AnthropicUpstream.API_VERSION
+        (config.settings["extraHeaders"] as? JsonObject)?.forEach { (k, v) ->
+            (v as? JsonPrimitive)?.takeIf { it.isString }?.let { headers[k] = it.content }
+        }
+        return headers
     }
 
     private fun authHeaders(credentials: ProviderCredentials, config: ProviderConfig): Map<String, String> {
@@ -288,6 +835,8 @@ class OpenAiCompatProvider(
                     promptTokens = usageObj.int("prompt_tokens"),
                     completionTokens = usageObj.int("completion_tokens"),
                     totalTokens = usageObj.int("total_tokens"),
+                    cacheReadTokens = UsageFields.cacheRead(usageObj).takeIf { it > 0 },
+                    cacheCreationTokens = UsageFields.cacheCreation(usageObj).takeIf { it > 0 },
                 )
             )
         }
@@ -324,6 +873,8 @@ class OpenAiCompatProvider(
                 promptTokens = it.int("prompt_tokens") ?: 0,
                 completionTokens = it.int("completion_tokens") ?: 0,
                 totalTokens = it.int("total_tokens") ?: ((it.int("prompt_tokens") ?: 0) + (it.int("completion_tokens") ?: 0)),
+                cacheReadTokens = UsageFields.cacheRead(it),
+                cacheCreationTokens = UsageFields.cacheCreation(it),
             )
         }
         return ProviderResponse(

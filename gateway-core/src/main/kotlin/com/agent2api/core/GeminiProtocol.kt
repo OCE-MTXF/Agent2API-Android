@@ -88,6 +88,9 @@ object GeminiProtocol {
         var nextCallSeq = 1
         val pending = ArrayDeque<Pair<String, String>>()
         contents.forEach { convertContent(it, messages, pending) { nextCallSeq++ } }
+        // 与源项目 api/gemini.rs 一致：翻译后没有任何对话消息（只有 system 也算空对话）时按
+        // INVALID_ARGUMENT 拒绝，避免把空对话发给上游后得到一个无法解释的 500。
+        if (messages.none { it.string("role") != "system" }) throw IllegalArgumentException("contents 必须包含至少一条消息")
 
         return buildJsonObject {
             put("model", JsonPrimitive(if (model.isEmpty()) body.string("model").orEmpty() else model))
@@ -340,18 +343,27 @@ object GeminiProtocol {
                 val decl = element as? JsonObject ?: return@forEach
                 val name = decl.string("name").orEmpty().trim()
                 if (name.isEmpty()) return@forEach
-                val parameters = (decl["parametersJsonSchema"] ?: decl["parameters_json_schema"] ?: decl["parameters"])
+                val parameters = convertToolParameters(decl)
                 converted += buildJsonObject {
                     put("type", JsonPrimitive("function"))
                     put("function", buildJsonObject {
                         put("name", JsonPrimitive(name))
                         decl.string("description")?.takeIf { it.isNotEmpty() }?.let { put("description", JsonPrimitive(it)) }
-                        if (parameters is JsonObject) put("parameters", parameters)
+                        put("parameters", parameters)
                     })
                 }
             }
         }
         return converted
+    }
+
+    /** 源项目 convert_tools：parametersJsonSchema 原样透传；parameters 按 Gemini schema 归一；
+     *  都没给时也补一个空对象 schema（部分上游要求 parameters 必填）。 */
+    private fun convertToolParameters(decl: JsonObject): JsonObject {
+        val direct = (decl["parametersJsonSchema"] ?: decl["parameters_json_schema"]) as? JsonObject
+        if (direct != null) return direct
+        (decl["parameters"] as? JsonObject)?.let { return jsonSchemaFromGemini(it) }
+        return obj("type" to JsonPrimitive("object"), "properties" to JsonObject(emptyMap()))
     }
 
     private fun convertToolChoice(config: JsonElement): JsonElement? {
@@ -362,11 +374,15 @@ object GeminiProtocol {
             "AUTO" -> JsonPrimitive("auto")
             "ANY" -> {
                 val allowed = (calling["allowedFunctionNames"] ?: calling["allowed_function_names"]) as? JsonArray
-                val first = allowed?.firstOrNull()?.let { (it as? JsonPrimitive)?.content }
-                if (first.isNullOrEmpty()) {
+                val names = allowed?.mapNotNull { element ->
+                    (element as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+                } ?: emptyList()
+                // 源项目：仅当 allowedFunctionNames 恰好一个时才钉死成指定函数；多个/零个都退化成 required。
+                val only = names.singleOrNull()
+                if (only == null) {
                     JsonPrimitive("required")
                 } else {
-                    obj("type" to JsonPrimitive("function"), "function" to obj("name" to JsonPrimitive(first)))
+                    obj("type" to JsonPrimitive("function"), "function" to obj("name" to JsonPrimitive(only)))
                 }
             }
             else -> null
@@ -377,12 +393,54 @@ object GeminiProtocol {
         val obj = config as? JsonObject ?: return
         obj.double("temperature")?.let { out.put("temperature", JsonPrimitive(it)) }
         obj.double("topP")?.let { out.put("top_p", JsonPrimitive(it)) }
-        obj.int("maxOutputTokens")?.let { out.put("max_tokens", JsonPrimitive(it)) }
+        obj.int("maxOutputTokens")?.takeIf { it > 0 }?.let { out.put("max_tokens", JsonPrimitive(it)) }
+        obj.int("candidateCount")?.let { out.put("n", JsonPrimitive(it)) }
+        obj.double("presencePenalty")?.let { out.put("presence_penalty", JsonPrimitive(it)) }
+        obj.double("frequencyPenalty")?.let { out.put("frequency_penalty", JsonPrimitive(it)) }
+        obj.long("seed")?.let { out.put("seed", JsonPrimitive(it)) }
         (obj["stopSequences"] as? JsonArray)?.let { stops ->
             if (stops.isNotEmpty()) out.put("stop", stops)
         }
         when (obj.string("responseMimeType")) {
-            "application/json" -> out.put("response_format", obj("type" to JsonPrimitive("json_object")))
+            "application/json" -> {
+                val schema = (obj["responseJsonSchema"] as? JsonObject)
+                    ?: (obj["responseSchema"] as? JsonObject)?.let { jsonSchemaFromGemini(it) }
+                val format = if (schema == null) {
+                    buildJsonObject { put("type", JsonPrimitive("json_object")) }
+                } else {
+                    buildJsonObject {
+                        put("type", JsonPrimitive("json_schema"))
+                        put("json_schema", buildJsonObject {
+                            put("name", JsonPrimitive("response"))
+                            put("schema", schema)
+                        })
+                    }
+                }
+                out.put("response_format", format)
+            }
+        }
+        thinkingEffort(obj)?.let { out.put("reasoning_effort", JsonPrimitive(it)) }
+    }
+
+    /** 源项目 read_thinking_effort：thinkingLevel 归一，缺省则按 thinkingBudget 分档。 */
+    private fun thinkingEffort(config: JsonObject): String? {
+        val thinking = config.obj("thinkingConfig", "thinking_config") ?: return null
+        val level = thinking.string("thinkingLevel") ?: thinking.string("thinking_level")
+        if (!level.isNullOrBlank()) {
+            return when (val normalized = level.trim().lowercase()) {
+                "xhigh", "x-high", "extra-high" -> "xhigh"
+                else -> normalized
+            }
+        }
+        val budget = thinking.long("thinkingBudget") ?: thinking.long("thinking_budget") ?: return null
+        return when {
+            budget == 0L -> "none"
+            budget < 0L -> "medium"
+            budget <= 1024L -> "low"
+            budget <= 4096L -> "medium"
+            budget <= 16384L -> "high"
+            budget <= 32768L -> "xhigh"
+            else -> "max"
         }
     }
 
@@ -402,15 +460,55 @@ object GeminiProtocol {
     fun usageMetadata(usage: ProviderUsage?): JsonObject = buildJsonObject {
         val prompt = usage?.promptTokens ?: 0
         val completion = usage?.completionTokens ?: 0
+        // 源项目 TokenUsage::total_tokens = max(上报的 total, prompt + completion)。
+        val total = maxOf(usage?.totalTokens ?: 0, prompt + completion)
         put("promptTokenCount", JsonPrimitive(prompt))
         put("candidatesTokenCount", JsonPrimitive(completion))
-        put("totalTokenCount", JsonPrimitive(usage?.totalTokens ?: (prompt + completion)))
+        put("totalTokenCount", JsonPrimitive(total))
+        // 源项目 usage.gemini()：缓存命中 > 0 才出 cachedContentTokenCount（不把未上报伪造成命中）。
+        usage?.cacheReadTokens?.takeIf { it > 0 }?.let { put("cachedContentTokenCount", JsonPrimitive(it)) }
+    }
+
+    /**
+     * Gemini 的 schema 方言（大写 TYPE、nullable 标记）→ 标准 JSON Schema。
+     * 对应源项目 `json_schema_from_gemini`：丢掉 nullable、type 小写（nullable 时扩成 [type, "null"]），
+     * 并递归 properties / $defs / definitions / items / additionalProperties / anyOf / oneOf / allOf。
+     */
+    private fun jsonSchemaFromGemini(schema: JsonObject): JsonObject {
+        val out = LinkedHashMap<String, JsonElement>()
+        val nullable = schema.boolean("nullable") == true
+        schema.forEach { (key, value) ->
+            when (key) {
+                "nullable" -> Unit
+                "type" -> {
+                    val base = (value as? JsonPrimitive)?.content?.trim()?.lowercase()
+                    when {
+                        base.isNullOrEmpty() -> out[key] = value
+                        nullable -> out[key] = JsonArray(listOf(JsonPrimitive(base), JsonPrimitive("null")))
+                        else -> out[key] = JsonPrimitive(base)
+                    }
+                }
+                "properties", "\$defs", "definitions" ->
+                    out[key] = JsonObject((value as? JsonObject)?.mapValues { convertSchemaValue(it.value) } ?: emptyMap<String, JsonElement>())
+                "items", "additionalProperties", "anyOf", "oneOf", "allOf" ->
+                    out[key] = convertSchemaValue(value)
+                else -> out[key] = value
+            }
+        }
+        return JsonObject(out)
+    }
+
+    private fun convertSchemaValue(value: JsonElement): JsonElement = when (value) {
+        is JsonObject -> jsonSchemaFromGemini(value)
+        is JsonArray -> JsonArray(value.map { convertSchemaValue(it) })
+        else -> value
     }
 
     private fun obj(vararg pairs: Pair<String, JsonElement>): JsonObject = JsonObject(pairs.toMap())
 
     private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
     private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+    private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.trim()?.toLongOrNull()
     private fun JsonObject.double(key: String): Double? = (this[key] as? JsonPrimitive)?.jsonPrimitive?.content?.toDoubleOrNull()
     private fun JsonObject.boolean(key: String): Boolean? = (this[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
     private fun JsonObject.obj(vararg keys: String): JsonObject? = keys.firstNotNullOfOrNull { this[it] as? JsonObject }

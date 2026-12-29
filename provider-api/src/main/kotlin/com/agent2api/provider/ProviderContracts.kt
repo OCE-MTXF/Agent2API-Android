@@ -356,6 +356,35 @@ interface UpstreamHttp {
     suspend fun execute(request: OutboundRequest): UpstreamHttpResponse
 }
 
+/**
+ * 插件/上游可显式声明的封闭账户错误语义（源 `core/account_error_semantics.rs`）。
+ *
+ * 线上使用严格 snake_case 名；[parse] 不接受大小写、空白或未知值。
+ */
+enum class AccountErrorSemantic(val wireName: String) {
+    RELOGIN_REQUIRED("relogin_required"),
+    REFRESH_UNCONFIRMED("refresh_unconfirmed"),
+    VERIFICATION_REQUIRED("verification_required"),
+    SERVICE_RESTRICTED("service_restricted"),
+    ACCOUNT_INELIGIBLE("account_ineligible"),
+    QUOTA_EXHAUSTED("quota_exhausted"),
+    NO_USAGE_RETRY("no_usage_retry"),
+    ;
+
+    /** 登录态/刷新令牌已明确失效，或一次性刷新结果未确认。 */
+    val impliesRelogin: Boolean
+        get() = this == RELOGIN_REQUIRED || this == REFRESH_UNCONFIRMED
+
+    /** 该语义要求跳过余额查询重试（`QUOTA_EXHAUSTED` 除外）。 */
+    val impliesNoUsageRetry: Boolean
+        get() = this != QUOTA_EXHAUSTED
+
+    companion object {
+        fun parse(raw: String): AccountErrorSemantic? =
+            values().firstOrNull { it.wireName == raw }
+    }
+}
+
 /** 上游返回非 2xx，或流内出现 error 帧时抛出。 */
 open class UpstreamException(
     val status: Int,
@@ -363,6 +392,8 @@ open class UpstreamException(
     val headers: Map<String, String> = emptyMap(),
     val retryAfterSeconds: Long? = null,
     message: String = "upstream error ($status): ${body.take(500)}",
+    /** 插件在上游错误对象里显式声明的账户语义；普通 HTTP 上游通常为空。 */
+    val accountSemantic: AccountErrorSemantic? = null,
 ) : Exception(message)
 
 /**

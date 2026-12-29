@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,18 +51,18 @@ fun SettingsScreen() {
     val context = LocalContext.current
     val status by GatewayStatus.state.collectAsStateWithLifecycle()
 
-    var port by remember { mutableStateOf("3065") }
-    var allowLan by remember { mutableStateOf(false) }
-    var autoStart by remember { mutableStateOf(false) }
-    var keepalive by remember { mutableStateOf("15") }
-    var retention by remember { mutableStateOf("30") }
-    var cloudEnabled by remember { mutableStateOf(false) }
-    var cloudUrl by remember { mutableStateOf("") }
-    var cloudToken by remember { mutableStateOf("") }
-    var cloudInterval by remember { mutableStateOf(UsageReporter.DEFAULT_INTERVAL_MINUTES.toString()) }
+    var port by rememberSaveable { mutableStateOf("3065") }
+    var allowLan by rememberSaveable { mutableStateOf(false) }
+    var autoStart by rememberSaveable { mutableStateOf(false) }
+    var keepalive by rememberSaveable { mutableStateOf("15") }
+    var retention by rememberSaveable { mutableStateOf("30") }
+    var cloudEnabled by rememberSaveable { mutableStateOf(false) }
+    var cloudUrl by rememberSaveable { mutableStateOf("") }
+    var cloudToken by rememberSaveable { mutableStateOf("") }
+    var cloudInterval by rememberSaveable { mutableStateOf(UsageReporter.DEFAULT_INTERVAL_MINUTES.toString()) }
     var cloudStatus by remember { mutableStateOf("") }
     var reporting by remember { mutableStateOf(false) }
-    var proxyUrl by remember { mutableStateOf("") }
+    var proxyUrl by rememberSaveable { mutableStateOf("") }
     var saveStatus by remember { mutableStateOf("") }
     var backupStatus by remember { mutableStateOf("") }
     var restoring by remember { mutableStateOf(false) }
@@ -321,11 +322,20 @@ fun SettingsScreen() {
                         saveStatus = "未保存：上游代理地址无效（${proxyError.message}）"
                         return@launch
                     }
-                    storage.putSetting(GatewaySettingKeys.PORT, (port.toIntOrNull() ?: 3065).toString())
+                    val portValue = port.toIntOrNull() ?: 3065
+                    if (portValue !in 1..65535) {
+                        saveStatus = "未保存：端口需为 1–65535（当前 $portValue）"
+                        return@launch
+                    }
+                    if (cloudEnabled && cloudUrl.isBlank()) {
+                        saveStatus = "未保存：已启用上报，但上报地址为空"
+                        return@launch
+                    }
+                    storage.putSetting(GatewaySettingKeys.PORT, portValue.toString())
                     storage.putSetting(GatewaySettingKeys.ALLOW_LAN, allowLan.toString())
                     storage.putSetting(GatewaySettingKeys.AUTO_START, autoStart.toString())
                     storage.putSetting(GatewaySettingKeys.KEEPALIVE_SECONDS, (keepalive.toIntOrNull() ?: 15).toString())
-                    storage.putSetting(GatewaySettingKeys.LOG_RETENTION_DAYS, (retention.toIntOrNull() ?: 30).toString())
+                    storage.putSetting(GatewaySettingKeys.LOG_RETENTION_DAYS, (retention.toIntOrNull() ?: 30).coerceAtLeast(1).toString())
                     storage.putSetting(GatewaySettingKeys.UPSTREAM_PROXY_URL, proxyUrl)
                     storage.putSetting(GatewaySettingKeys.CLOUD_REPORT_ENABLED, cloudEnabled.toString())
                     storage.putSetting(GatewaySettingKeys.CLOUD_REPORT_URL, cloudUrl)

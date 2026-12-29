@@ -238,4 +238,93 @@ class ProtocolTranslatorTest {
         assertEquals("overloaded_error", anthropicErrorType(GatewayError(503, "x")))
         assertEquals("api_error", anthropicErrorType(GatewayError(502, "x")))
     }
+
+    @Test
+    fun responsesReasoningEffortIsTrimmedAndLowercased() {
+        for ((input, expected) in listOf("MAX" to "max", " High " to "high", "Off" to "off")) {
+            val chat = ProtocolTranslator.responsesToChat(
+                json("""{"model":"m","input":"hello","reasoning":{"effort":"$input"}}""") as JsonObject,
+            )
+            assertEquals(expected, chat.str("reasoning_effort"))
+        }
+        // 空档位不产生 reasoning_effort 字段。
+        val blank = ProtocolTranslator.responsesToChat(
+            json("""{"model":"m","input":"hello","reasoning":{"effort":"   "}}""") as JsonObject,
+        )
+        assertNull(blank["reasoning_effort"])
+    }
+
+    @Test
+    fun responsesAgentMessageKeepsPlaintextAndDropsEncryptedBlock() {
+        val chat = ProtocolTranslator.responsesToChat(
+            json(
+                """
+                {
+                  "model": "m",
+                  "input": [{
+                    "type": "agent_message",
+                    "content": [
+                      {"type": "input_text", "text": "delegate this task"},
+                      {"type": "encrypted_content", "encrypted_content": "opaque"}
+                    ]
+                  }]
+                }
+                """,
+            ) as JsonObject,
+        )
+        val messages = chat.arr("messages")!!
+        assertEquals(1, messages.size)
+        val first = messages[0] as JsonObject
+        assertEquals("user", first.str("role"))
+        assertEquals("delegate this task", first.str("content"))
+    }
+
+    @Test
+    fun responsesAgentMessageAcceptsMessageFieldAndStructuredContent() {
+        val text = ProtocolTranslator.responsesToChat(
+            json("""{"model":"m","input":[{"type":"agent_message","message":"hi there"}]}""") as JsonObject,
+        )
+        assertEquals("hi there", ((text.arr("messages")!![0] as JsonObject)).str("content"))
+
+        val image = ProtocolTranslator.responsesToChat(
+            json(
+                """
+                {"model":"m","input":[{"type":"agent_message","content":[{"type":"input_image","url":"https://x/a.png"}]}]}
+                """,
+            ) as JsonObject,
+        )
+        val content = (image.arr("messages")!![0] as JsonObject)["content"]
+        assertTrue(content is kotlinx.serialization.json.JsonArray)
+        assertEquals("image_url", ((content as kotlinx.serialization.json.JsonArray)[0] as JsonObject).str("type"))
+    }
+
+    @Test
+    fun responsesEncryptedOnlyAgentMessageIsSkipped() {
+        val error = gatewayError {
+            ProtocolTranslator.responsesToChat(
+                json(
+                    """
+                    {"model":"m","input":[{"type":"agent_message","encrypted_content":"opaque"}]}
+                    """,
+                ) as JsonObject,
+            )
+        }
+        assertEquals("input 必须能转换成对话消息", error.message)
+    }
+
+    @Test
+    fun responsesTopLevelInputTextItemsBecomeUserMessages() {
+        val chat = ProtocolTranslator.responsesToChat(
+            json(
+                """
+                {"model":"m","input":[{"type":"input_text","text":"first"},{"type":"text","text":"second"}]}
+                """,
+            ) as JsonObject,
+        )
+        val messages = chat.arr("messages")!!
+        assertEquals(2, messages.size)
+        assertEquals("first", (messages[0] as JsonObject).str("content"))
+        assertEquals("second", (messages[1] as JsonObject).str("content"))
+        assertEquals("user", (messages[0] as JsonObject).str("role"))
+    }
 }

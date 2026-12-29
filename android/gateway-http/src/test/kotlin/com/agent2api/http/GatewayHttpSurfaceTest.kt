@@ -4,13 +4,16 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.options
 import io.ktor.client.request.post
+import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import com.agent2api.provider.ProviderUsage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,6 +71,36 @@ class GatewayHttpSurfaceTest {
         assertTrue(body.contains("[DONE]"))
     }
 
+    /** 上游缓存读数：客户端 usage 得看得到 cached_tokens，请求统计也记下来供报表算命中率。 */
+    @Test
+    fun chatUsageCarriesCacheReadIntoClientBodyAndRequestStat() = testApplication {
+        val provider = FakeProvider().apply {
+            chatUsage = ProviderUsage(
+                promptTokens = 100,
+                completionTokens = 5,
+                totalTokens = 105,
+                cacheReadTokens = 80,
+                cacheCreationTokens = 20,
+            )
+        }
+        val stats = RecordingStats()
+        application { gatewayModule(testDeps(provider = provider, stats = stats), ServerConfig()) }
+
+        val response = client.post("/v1/chat/completions") {
+            header(HttpHeaders.Authorization, "Bearer sk-test")
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"gpt-test","messages":[{"role":"user","content":"hi"}]}""")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body.contains("\"cached_tokens\":80"))
+        val stat = stats.stats.single()
+        assertEquals(80, stat.cacheReadTokens)
+        assertEquals(20, stat.cacheCreationTokens)
+        assertEquals(100, stat.promptTokens)
+    }
+
     @Test
     fun unknownPathReturnsNotFoundLikeSource() = testApplication {
         application { gatewayModule(testDeps(), ServerConfig()) }
@@ -79,17 +112,30 @@ class GatewayHttpSurfaceTest {
     }
 
     @Test
-    fun unimplementedRouteReturns501() = testApplication {
+    fun staleSourceRoutesReturnNotFound() = testApplication {
         application { gatewayModule(testDeps(), ServerConfig()) }
 
-        val response = client.post("/v1/embeddings") {
-            header("x-api-key", "sk-test")
-            contentType(ContentType.Application.Json)
-            setBody(json("""{"model":"gpt-test","input":"x"}"""))
+        // 源项目 3.6.11-beta.1 中不存在这些路径（此前登记为 501 占位，已移除）。
+        val paths = listOf(
+            "/v1/audio/realtime" to HttpMethod.Post,
+            "/v1/realtime/ws" to HttpMethod.Get,
+            "/v1/gateway/requests" to HttpMethod.Get,
+            "/v1/metrics" to HttpMethod.Get,
+            "/v1/session/compact" to HttpMethod.Post,
+            "/v1/internal/usage" to HttpMethod.Post,
+        )
+        for ((path, method) in paths) {
+            val response = client.request(path) {
+                this.method = method
+                header("x-api-key", "sk-test")
+                if (method == HttpMethod.Post) {
+                    contentType(ContentType.Application.Json)
+                    setBody("{}")
+                }
+            }
+            assertEquals("$path 应落 404 兜底", HttpStatusCode.NotFound, response.status)
+            assertTrue(response.bodyAsText().contains("type\":\"not_found"))
         }
-
-        assertEquals(HttpStatusCode.NotImplemented, response.status)
-        assertTrue(response.bodyAsText().contains("not_implemented"))
     }
 
     @Test

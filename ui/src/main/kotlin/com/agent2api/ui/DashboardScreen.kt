@@ -39,11 +39,16 @@ import com.agent2api.data.store.RequestLogEntity
 import com.agent2api.data.store.GatewayStorage
 import com.agent2api.service.GatewayForegroundService
 import com.agent2api.service.GatewayStatus
+import com.agent2api.service.ReportCsv
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DashboardScreen() {
@@ -63,7 +68,10 @@ fun DashboardScreen() {
     var version by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(version, status.running) {
-        today = storage.dailyStats(1).firstOrNull()
+        // 日汇总按 UTC 自然日分桶（GatewayStorage.DAY_FORMAT）；只认今天的桶，
+        // 否则跨天后没有请求时会把昨天的数字显示成“今日用量”。
+        val todayKey = LocalDate.now(ZoneOffset.UTC).toString()
+        today = storage.dailyStats(7).firstOrNull { it.day == todayKey }
         days = storage.dailyStats(7).sortedBy { it.day }
         month = storage.dailyStats(30)
         year = storage.dailyStats(365)
@@ -125,7 +133,7 @@ fun DashboardScreen() {
             )
         }
 
-        SectionCard(title = "今日用量") {
+        SectionCard(title = "今日用量", subtitle = "按 UTC 自然日汇总，与每日统计口径一致") {
             KeyValueRow("请求数", (today?.requests ?: 0).toString())
             KeyValueRow("成功", (today?.success ?: 0).toString())
             KeyValueRow("输入 tokens", (today?.promptTokens ?: 0).toString())
@@ -187,7 +195,7 @@ fun DashboardScreen() {
         }
 
         if (modelRows.isNotEmpty() || providerRows.isNotEmpty() || accountRows.isNotEmpty()) {
-            SectionCard(title = "用量分布", subtitle = "近 200 条成功请求") {
+            SectionCard(title = "用量分布", subtitle = "最近 200 条日志中的成功请求 tokens 汇总") {
                 Text("按模型", style = MaterialTheme.typography.labelMedium)
                 modelRows.forEach { (model, tokens) ->
                     KeyValueRow(model, "$tokens tokens")
@@ -257,45 +265,50 @@ fun dayLabel(day: String): String = if (day.length >= 10) day.substring(5) else 
 
 /** 导出请求明细与日汇总为 CSV，写到应用外部目录并用系统分享面板打开。 */
 suspend fun exportReports(context: Context, storage: GatewayStorage): String {
-    val dir = context.getExternalFilesDir("exports") ?: error("无法创建导出目录")
     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-    val file = File(dir, "agent2api-report-$stamp.csv")
-    val logs = storage.recentLogs(1000)
-    val days = storage.dailyStats(30)
-    file.bufferedWriter().use { writer ->
-        writer.appendLine("时间,协议,模型,上游,账号,流式,成功,状态,输入tokens,输出tokens,总tokens,缓存读取tokens,缓存写入tokens,耗时ms,错误")
-        logs.forEach { log ->
-            writer.appendLine(
-                listOf(
-                    csvIso(log.tsMs),
-                    csvCell(log.protocol),
-                    csvCell(log.model),
-                    csvCell(log.provider),
-                    log.accountId.toString(),
-                    log.stream.toString(),
-                    log.success.toString(),
-                    log.status.toString(),
-                    log.promptTokens.toString(),
-                    log.completionTokens.toString(),
-                    log.totalTokens.toString(),
-                    log.cacheReadTokens.toString(),
-                    log.cacheCreationTokens.toString(),
-                    log.durationMs.toString(),
-                    csvCell(log.errorMessage ?: ""),
-                ).joinToString(","),
-            )
-        }
-        writer.appendLine()
-        writer.appendLine("汇总日期,请求数,成功,输入tokens,输出tokens,总tokens,缓存读取tokens,缓存写入tokens")
-        days.forEach { day ->
-            writer.appendLine(
-                listOf(
-                    day.day, day.requests, day.success, day.promptTokens, day.completionTokens, day.totalTokens,
-                    day.cacheReadTokens, day.cacheCreationTokens,
+    // 文件读写放在 IO 线程：调用方在 rememberCoroutineScope()（主线程）里调用，旧实现整段写文件都在主线程。
+    val file = withContext(Dispatchers.IO) {
+        val dir = context.getExternalFilesDir("exports") ?: error("无法创建导出目录")
+        if (!dir.exists() && !dir.mkdirs()) error("无法创建导出目录")
+        val target = File(dir, "agent2api-report-$stamp.csv")
+        val logs = storage.recentLogs(1000)
+        val days = storage.dailyStats(30)
+        target.bufferedWriter().use { writer ->
+            writer.appendLine("时间,协议,模型,上游,账号,流式,成功,状态,输入tokens,输出tokens,总tokens,缓存读取tokens,缓存写入tokens,耗时ms,错误")
+            logs.forEach { log ->
+                writer.appendLine(
+                    listOf(
+                        csvIso(log.tsMs),
+                        ReportCsv.cell(log.protocol),
+                        ReportCsv.cell(log.model),
+                        ReportCsv.cell(log.provider),
+                        log.accountId.toString(),
+                        log.stream.toString(),
+                        log.success.toString(),
+                        log.status.toString(),
+                        log.promptTokens.toString(),
+                        log.completionTokens.toString(),
+                        log.totalTokens.toString(),
+                        log.cacheReadTokens.toString(),
+                        log.cacheCreationTokens.toString(),
+                        log.durationMs.toString(),
+                        ReportCsv.cell(log.errorMessage ?: ""),
+                    ).joinToString(","),
                 )
-                    .joinToString(","),
-            )
+            }
+            writer.appendLine()
+            writer.appendLine("汇总日期,请求数,成功,输入tokens,输出tokens,总tokens,缓存读取tokens,缓存写入tokens")
+            days.forEach { day ->
+                writer.appendLine(
+                    listOf(
+                        day.day, day.requests, day.success, day.promptTokens, day.completionTokens, day.totalTokens,
+                        day.cacheReadTokens, day.cacheCreationTokens,
+                    )
+                        .joinToString(","),
+                )
+            }
         }
+        target
     }
     val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
     val share = Intent(Intent.ACTION_SEND).apply {
@@ -312,11 +325,14 @@ suspend fun exportReports(context: Context, storage: GatewayStorage): String {
 private fun csvIso(tsMs: Long): String =
     SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(tsMs))
 
-private fun csvCell(value: String): String =
-    if (value.any { it == ',' || it == '"' || it == '\n' }) "\"" + value.replace("\"", "\"\"") + "\"" else value
-
 fun baseUrl(host: String, port: Int, suffix: String): String {
-    val effective = if (host == "0.0.0.0") "127.0.0.1" else host
+    val cleaned = host.trim().removeSurrounding("[", "]")
+    val effective = when (cleaned) {
+        "", "0.0.0.0" -> "127.0.0.1"
+        "::" -> "[::1]"
+        // IPv6 字面量必须加方括号，否则 "http://::1:8080" 不是合法 URL。
+        else -> if (cleaned.contains(':')) "[$cleaned]" else cleaned
+    }
     val portPart = if (port == 0) "" else ":$port"
     return "http://$effective$portPart$suffix"
 }

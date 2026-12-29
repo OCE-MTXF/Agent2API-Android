@@ -1,4 +1,4 @@
-﻿package com.agent2api.provider.openai
+package com.agent2api.provider.openai
 
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ProviderChunk
@@ -43,12 +43,17 @@ class AnthropicUpstreamTest {
     fun translatesChatBodyToMessagesRequest() {
         val body = AnthropicUpstream.requestBody(chatBody())
         assertEquals("你是助手\n\n补充规则", body["system"]?.let { (it as JsonPrimitive).content })
-        assertEquals(4096, body["max_tokens"]?.let { (it as JsonPrimitive).content.toInt() })
+        // 上游 v3.7.6 DEFAULT_MAX_TOKENS = 8192（3.6.11 的 4096 已过时）。
+        assertEquals(8192, body["max_tokens"]?.let { (it as JsonPrimitive).content.toInt() })
         assertEquals("END", body["stop_sequences"]!!.jsonArray[0].let { (it as JsonPrimitive).content })
         assertEquals(true, body["stream"]?.let { (it as JsonPrimitive).content.toBoolean() })
         val messages = body["messages"]!!.jsonArray
         assertEquals(2, messages.size)
-        assertEquals("你好", messages[0].jsonObject["content"]!!.let { (it as JsonPrimitive).content })
+        // content 现在是 Anthropic 块数组；只有 text 块保留（空 source 的 image 块被丢弃）。
+        val firstBlocks = messages[0].jsonObject["content"]!!.jsonArray
+        assertEquals(1, firstBlocks.size)
+        assertEquals("text", firstBlocks[0].jsonObject["type"]!!.let { (it as JsonPrimitive).content })
+        assertEquals("你好", firstBlocks[0].jsonObject["text"]!!.let { (it as JsonPrimitive).content })
         assertEquals("assistant", messages[1].jsonObject["role"]!!.let { (it as JsonPrimitive).content })
     }
 
@@ -131,6 +136,6 @@ class AnthropicUpstreamTest {
         assertEquals("sk-ant", plan.headers["x-api-key"])
         assertEquals(AnthropicUpstream.API_VERSION, plan.headers["anthropic-version"])
         assertNull((plan.body as JsonObject)["messages"]?.jsonArray?.get(0)?.jsonObject?.get("images"))
-        assertEquals(4096, (plan.body as JsonObject)["max_tokens"]?.let { (it as JsonPrimitive).content.toInt() })
+        assertEquals(8192, (plan.body as JsonObject)["max_tokens"]?.let { (it as JsonPrimitive).content.toInt() })
     }
 }

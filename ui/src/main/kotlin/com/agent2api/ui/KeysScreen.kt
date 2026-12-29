@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +58,8 @@ fun KeysScreen() {
     var version by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ApiKeyRecord?>(null) }
-    var revealed by remember { mutableStateOf<String?>(null) }
+    var revealed by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<ApiKeyRecord?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(version) {
@@ -139,16 +141,7 @@ fun KeysScreen() {
                             },
                         )
                         TextButton(onClick = { editing = key }) { Text("编辑") }
-                        TextButton(onClick = {
-                            scope.launch {
-                                runCatching { storage.deleteApiKey(key.id) }
-                                    .onSuccess {
-                                        error = null
-                                        version++
-                                    }
-                                    .onFailure { error = "删除失败：${it.message ?: it.javaClass.simpleName}" }
-                            }
-                        }) { Text("删除") }
+                        TextButton(onClick = { pendingDelete = key }) { Text("删除") }
                     }
                 }
             }
@@ -200,7 +193,12 @@ fun KeysScreen() {
                         storage.updateApiKey(
                             id = key.id,
                             name = name.ifBlank { key.name },
-                            scopeModels = if (models.isEmpty()) null else models,
+                            scopeModels = when {
+                                models.isNotEmpty() -> models
+                                // 保留「禁止所有模型」（scopeModels=空列表）的语义，避免编辑后静默变成全部模型
+                                key.scopeModels?.isEmpty() == true -> emptyList()
+                                else -> null
+                            },
                             expiresAt = expiresAt,
                         )
                     }.onSuccess {
@@ -237,6 +235,32 @@ fun KeysScreen() {
                 }) { Text("复制并关闭") }
             },
             dismissButton = { TextButton(onClick = { revealed = null }) { Text("关闭") } },
+        )
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除 Key") },
+            text = {
+                Text(
+                    "确定删除「${target.name.ifBlank { "未命名 Key" }}」？删除后使用这把 Key 的客户端将无法再调用，且无法恢复。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    scope.launch {
+                        runCatching { storage.deleteApiKey(target.id) }
+                            .onSuccess {
+                                error = null
+                                version++
+                            }
+                            .onFailure { error = "删除失败：${it.message ?: it.javaClass.simpleName}" }
+                    }
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } },
         )
     }
 }

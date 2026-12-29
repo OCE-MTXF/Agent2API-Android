@@ -2,6 +2,8 @@ package dev.agent2api.provider.wasm
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -122,6 +124,22 @@ class ManifestTest {
             listOf(CapabilityState.Supported, CapabilityState.Supported, CapabilityState.Supported),
             spec.capabilityReport().map { it.state },
         )
+    }
+
+    @Test
+    fun hostContractAdvertisesActualMessageAndProtocolLimits() {
+        val limits = hostContract()["limits"] as JsonObject
+        // 安卓插件消息通道实际是 16 MiB（WasmPlugin.messageLimit），不能沿桌面端 128 MiB 的旧值。
+        assertEquals(16 * 1024 * 1024, limits["messageBytes"]?.jsonPrimitive?.int)
+        assertEquals(16 * 1024 * 1024, limits["protocolRequestBytes"]?.jsonPrimitive?.int)
+        assertEquals(4 * 1024 * 1024, limits["protocolOutputBytes"]?.jsonPrimitive?.int)
+        assertEquals(64 * 1024 * 1024, limits["protocolStreamBytes"]?.jsonPrimitive?.int)
+        assertEquals(64 * 1024, limits["protocolChunkBytes"]?.jsonPrimitive?.int)
+        assertEquals(8, limits["protocolConverters"]?.jsonPrimitive?.int)
+        // 协议转换请求与结果共用消息通道，不能再出现“132 MiB 请求被 128 MiB 通道拒绝”的自相矛盾声明。
+        assertEquals(limits["messageBytes"]?.jsonPrimitive?.int, limits["protocolRequestBytes"]?.jsonPrimitive?.int)
+        // 资源类上限不受本次修正影响。
+        assertEquals(128 * 1024 * 1024, limits["resourceBytes"]?.jsonPrimitive?.int)
     }
 
     @Test

@@ -14,6 +14,7 @@ lifecycle = "2.8.7"
 coreKtx = "1.15.0"
 junit = "4.13.2"
 slf4j = "2.0.16"
+chicory = "1.7.5"
 
 [libraries]
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
@@ -48,6 +49,8 @@ androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version
 
 junit = { module = "junit:junit", version.ref = "junit" }
 slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }
+chicory-runtime = { module = "com.dylibso.chicory:runtime", version.ref = "chicory" }
+chicory-wasm = { module = "com.dylibso.chicory:wasm", version.ref = "chicory" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

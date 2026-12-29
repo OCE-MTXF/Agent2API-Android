@@ -165,6 +165,83 @@ data class ChatRequest(
     val stream: Boolean,
 )
 
+/**
+ * 嵌入请求（OpenAI Embeddings 口径，`POST /v1/embeddings`）。
+ *
+ * [payload] 是已校验过的原始请求体（`model` 仍是对外模型名），由适配器在网络层把它
+ * 改写成上游真名后发出；[model] 是上游真名（冷却键口径与对话一致）。
+ */
+data class EmbeddingsRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
+/** 重排请求（`POST /v1/rerank`，Jina/Cohere 风格），[model] 为上游真名。 */
+data class RerankRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
+/**
+ * 决策请求（`POST /v1/decisions` 与 `POST /v1/systemone`）。
+ *
+ * [clientProtocol] 是客户端使用的协议（`decisions` / `systemone`），上游协议由 Provider 配置决定；
+ * 适配器负责在必要时做双向协议翻译，返回客户端协议的响应体。
+ */
+data class DecisionRequest(
+    val payload: JsonObject,
+    val model: String,
+    val clientProtocol: DecisionProtocol,
+)
+
+/** 图片生成请求（`POST /v1/images/generations`），[model] 为上游真名。 */
+data class ImageGenerationRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
+/** 图片编辑请求（`POST /v1/images/edits`）。[payload] 里的 `images[].image_url` 已规范成 data URL。 */
+data class ImageEditRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
+/** 语音合成请求（`POST /v1/audio/speech`），[model] 为上游真名。 */
+data class SpeechRequest(
+    val payload: JsonObject,
+    val model: String,
+)
+
+/** 语音合成的上游结果：原始音频字节 + 上游给的 MIME（为空时由入口按 `response_format` 推断）。 */
+class SpeechAudio(
+    val bytes: ByteArray,
+    val contentType: String? = null,
+)
+
+/** 语音转写请求里客户端上传的音频文件（`multipart/form-data` 的 `file` 部分）。 */
+class AudioFilePart(
+    val filename: String,
+    val contentType: String?,
+    val bytes: ByteArray,
+)
+
+/**
+ * 语音转写请求（`POST /v1/audio/transcriptions`）。
+ *
+ * [fields] 是除 `file` 之外的表单字段（`model`、`language`、`prompt`、`response_format`、`temperature`），
+ * 其中 `model` 仍是**客户端**看到的名字，适配器负责改写成 [ProviderContext.upstreamModel]。
+ */
+data class TranscriptionRequest(
+    val fields: JsonObject,
+    val file: AudioFilePart,
+)
+
+/** 语音转写的上游结果：原始响应字节 + 上游给的 MIME（为空时由入口按 `response_format` 推断）。 */
+class TranscriptionResult(
+    val bytes: ByteArray,
+    val contentType: String? = null,
+)
+
 enum class UpstreamResponseKind { CHAT, RESPONSES, ANTHROPIC, AI_SDK_NDJSON, ANTIGRAVITY_GEMINI, IMAGES }
 
 data class RequestPolicy(
@@ -185,7 +262,15 @@ sealed interface ProviderChunk {
     data class Text(val text: String) : ProviderChunk
     data class Reasoning(val text: String) : ProviderChunk
     data class ToolCallDelta(val index: Int, val id: String?, val name: String?, val argumentsDelta: String?) : ProviderChunk
-    data class Usage(val promptTokens: Int?, val completionTokens: Int?, val totalTokens: Int?) : ProviderChunk
+    data class Usage(
+        val promptTokens: Int?,
+        val completionTokens: Int?,
+        val totalTokens: Int?,
+        /** 缓存读取 tokens；null = 本帧没提，沿用之前的值。 */
+        val cacheReadTokens: Int? = null,
+        /** 缓存写入 tokens；null = 本帧没提，沿用之前的值。 */
+        val cacheCreationTokens: Int? = null,
+    ) : ProviderChunk
     data class Finish(val reason: String?) : ProviderChunk
 }
 
@@ -200,6 +285,10 @@ data class ProviderUsage(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val totalTokens: Int = promptTokens + completionTokens,
+    /** 缓存读取（命中）tokens；对齐桌面 `cache_hit_tokens` 口径。 */
+    val cacheReadTokens: Int = 0,
+    /** 缓存写入 tokens，不计入命中率。 */
+    val cacheCreationTokens: Int = 0,
 )
 
 data class ProviderResponse(
@@ -247,6 +336,8 @@ data class OutboundRequest(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val body: String? = null,
+    /** 二进制请求体（multipart 等）；设置后优先于 [body]。 */
+    val bodyBytes: ByteArray? = null,
     val timeoutMs: Long = 300_000,
 )
 
@@ -265,6 +356,35 @@ interface UpstreamHttp {
     suspend fun execute(request: OutboundRequest): UpstreamHttpResponse
 }
 
+/**
+ * 插件/上游可显式声明的封闭账户错误语义（源 `core/account_error_semantics.rs`）。
+ *
+ * 线上使用严格 snake_case 名；[parse] 不接受大小写、空白或未知值。
+ */
+enum class AccountErrorSemantic(val wireName: String) {
+    RELOGIN_REQUIRED("relogin_required"),
+    REFRESH_UNCONFIRMED("refresh_unconfirmed"),
+    VERIFICATION_REQUIRED("verification_required"),
+    SERVICE_RESTRICTED("service_restricted"),
+    ACCOUNT_INELIGIBLE("account_ineligible"),
+    QUOTA_EXHAUSTED("quota_exhausted"),
+    NO_USAGE_RETRY("no_usage_retry"),
+    ;
+
+    /** 登录态/刷新令牌已明确失效，或一次性刷新结果未确认。 */
+    val impliesRelogin: Boolean
+        get() = this == RELOGIN_REQUIRED || this == REFRESH_UNCONFIRMED
+
+    /** 该语义要求跳过余额查询重试（`QUOTA_EXHAUSTED` 除外）。 */
+    val impliesNoUsageRetry: Boolean
+        get() = this != QUOTA_EXHAUSTED
+
+    companion object {
+        fun parse(raw: String): AccountErrorSemantic? =
+            values().firstOrNull { it.wireName == raw }
+    }
+}
+
 /** 上游返回非 2xx，或流内出现 error 帧时抛出。 */
 open class UpstreamException(
     val status: Int,
@@ -272,6 +392,8 @@ open class UpstreamException(
     val headers: Map<String, String> = emptyMap(),
     val retryAfterSeconds: Long? = null,
     message: String = "upstream error ($status): ${body.take(500)}",
+    /** 插件在上游错误对象里显式声明的账户语义；普通 HTTP 上游通常为空。 */
+    val accountSemantic: AccountErrorSemantic? = null,
 ) : Exception(message)
 
 /**
@@ -284,6 +406,14 @@ open class UpstreamException(
 interface ProviderAdapter {
     val metadata: ProviderMetadata
 
+    /**
+     * 该 Provider（按当前配置）是否支持 `POST /v1/embeddings` 转发；不支持时网关层回 501。
+     *
+     * 之所以带上 [ProviderConfig]：同一适配器可能按 `upstreamProtocol` 切换上游形态
+     * （如 OpenAI 兼容适配器也能说 Anthropic 协议），而 Anthropic 协议没有嵌入端点。
+     */
+    fun supportsEmbeddings(config: ProviderConfig): Boolean = false
+
     suspend fun listModels(ctx: ProviderContext): List<ModelDescriptor>
 
     suspend fun validateCredentials(credentials: ProviderCredentials, config: ProviderConfig): ValidationResult
@@ -293,6 +423,58 @@ interface ProviderAdapter {
     suspend fun streamChat(req: ChatRequest, ctx: ProviderContext): kotlinx.coroutines.flow.Flow<ProviderChunk>
 
     suspend fun chatCompletion(req: ChatRequest, ctx: ProviderContext): ProviderResponse
+
+    /**
+     * 转发一次嵌入请求，返回**上游原始 JSON 响应体**（不做字段重写，源项目同样透传）。
+     * 非 2xx 抛 [UpstreamException]，让网关层按账号 failover 处理。
+     */
+    suspend fun embeddings(req: EmbeddingsRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持嵌入接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/rerank` 转发；不支持时网关层回 501。 */
+    fun supportsRerank(config: ProviderConfig): Boolean = false
+
+    /** 转发一次重排请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
+    suspend fun rerank(req: RerankRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持重排接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/images/generations` 转发；不支持时网关层回 501。 */
+    fun supportsImageGeneration(config: ProviderConfig): Boolean = false
+
+    /** 转发一次图片生成请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
+    suspend fun generateImages(req: ImageGenerationRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持图片生成接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/images/edits` 转发；不支持时网关层回 501。 */
+    fun supportsImageEditing(config: ProviderConfig): Boolean = false
+
+    /** 转发一次图片编辑（multipart）请求，返回上游原始 JSON 响应体；非 2xx 抛 [UpstreamException]。 */
+    suspend fun editImages(req: ImageEditRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持图片编辑接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/decisions` / `POST /v1/systemone`；不支持时网关层回 501。 */
+    fun supportsDecisions(config: ProviderConfig): Boolean = false
+
+    /**
+     * 转发一次决策请求，返回**客户端协议**的响应体（必要时由适配器做双向协议翻译）；
+     * 非 2xx 抛 [UpstreamException]。
+     */
+    suspend fun decisions(req: DecisionRequest, ctx: ProviderContext): JsonObject =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持决策接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/audio/speech` 转发；不支持时网关层回 501。 */
+    fun supportsSpeech(config: ProviderConfig): Boolean = false
+
+    /** 转发一次语音合成请求，返回上游原始音频字节；非 2xx 抛 [UpstreamException]。 */
+    suspend fun speech(req: SpeechRequest, ctx: ProviderContext): SpeechAudio =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持语音合成接口")
+
+    /** 该 Provider（按当前配置）是否支持 `POST /v1/audio/transcriptions` 转发；不支持时网关层回 501。 */
+    fun supportsTranscription(config: ProviderConfig): Boolean = false
+
+    /** 转发一次语音转写请求（multipart），返回上游原始响应字节；非 2xx 抛 [UpstreamException]。 */
+    suspend fun transcribe(req: TranscriptionRequest, ctx: ProviderContext): TranscriptionResult =
+        throw UnsupportedOperationException("provider ${metadata.id.value} 不支持语音转写接口")
 
     fun classifyError(status: Int, body: String, headers: Map<String, String> = emptyMap()): UpstreamErrorClass
 

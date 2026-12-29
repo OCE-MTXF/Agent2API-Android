@@ -106,4 +106,85 @@ class DecisionProtocolTest {
             assertTrue(expected.message!!.contains("type"))
         }
     }
+
+    /** 源实现按 `model.chars().count()` 编码点计数，emoji 等 astral 字符不能按 UTF-16 length 算成 2。 */
+    @Test
+    fun modelLengthIsCountedInUnicodeCodePoints() {
+        val emojiModel = "🙂".repeat(256)
+        val ok = json(
+            """{"model":"$emojiModel","input":"hi",""" +
+                """"questions":[{"name":"q","type":"predicate","instructions":"x"}]}""",
+        )
+        val normalized = DecisionProtocolCodec.validate(DecisionProtocol.DECISIONS, ok)
+        assertEquals(emojiModel, normalized["model"]?.jsonPrimitive?.content)
+
+        val tooLong = json(
+            """{"model":"${"🙂".repeat(257)}","input":"hi",""" +
+                """"questions":[{"name":"q","type":"predicate","instructions":"x"}]}""",
+        )
+        try {
+            DecisionProtocolCodec.validate(DecisionProtocol.DECISIONS, tooLong)
+            fail("应当拒绝超过 256 个码点的模型名")
+        } catch (expected: DecisionProtocolException) {
+            assertTrue(expected.message!!.contains("256"))
+        }
+    }
+
+    /** 对齐源 `state_to_decisions_input`：非字符串 state 序列化为 JSON 文本。 */
+    @Test
+    fun systemOneToDecisionsStringifiesNonStringState() {
+        val numeric = json(
+            """{"model":"m","state":123,"questions":{"q":{"type":"noul","instructions":"i"}}}""",
+        )
+        val out = DecisionProtocolCodec.translateRequest(
+            numeric,
+            DecisionProtocol.SYSTEM_ONE,
+            DecisionProtocol.DECISIONS,
+            "gpt-upstream",
+        )
+        val input = out.payload["input"]!!
+        assertTrue(input.jsonPrimitive.isString)
+        assertEquals("123", input.jsonPrimitive.content)
+
+        val boolean = json(
+            """{"model":"m","state":true,"questions":{"q":{"type":"noul","instructions":"i"}}}""",
+        )
+        val boolOut = DecisionProtocolCodec.translateRequest(
+            boolean,
+            DecisionProtocol.SYSTEM_ONE,
+            DecisionProtocol.DECISIONS,
+            "gpt-upstream",
+        )
+        assertEquals("true", boolOut.payload["input"]?.jsonPrimitive?.content)
+
+        val text = json(
+            """{"model":"m","state":"hello","questions":{"q":{"type":"noul","instructions":"i"}}}""",
+        )
+        val textOut = DecisionProtocolCodec.translateRequest(
+            text,
+            DecisionProtocol.SYSTEM_ONE,
+            DecisionProtocol.DECISIONS,
+            "gpt-upstream",
+        )
+        assertEquals("hello", textOut.payload["input"]?.jsonPrimitive?.content)
+    }
+
+    /** box 题型无法转换到 Decisions 协议时必须报协议错误，用于端点映射 400。 */
+    @Test
+    fun systemOneBoxQuestionCannotTranslateToDecisions() {
+        val box = json(
+            """{"model":"m","state":"s","questions":{"q":{"type":"box","instructions":"i"}}}""",
+        )
+        try {
+            DecisionProtocolCodec.translateRequest(
+                box,
+                DecisionProtocol.SYSTEM_ONE,
+                DecisionProtocol.DECISIONS,
+                "gpt-upstream",
+            )
+            fail("box 题型无法转换到 Decisions 协议")
+        } catch (expected: DecisionProtocolException) {
+            assertTrue(expected.message!!.contains("box"))
+        }
+    }
 }

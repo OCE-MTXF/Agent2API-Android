@@ -2,6 +2,7 @@ package com.agent2api.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,7 +74,7 @@ fun LogsScreen() {
             AlertDialog(
                 onDismissRequest = { confirmClear = false },
                 title = { Text("清空请求日志？") },
-                text = { Text("将删除本机保存的全部请求日志与按日统计，无法恢复。") },
+                text = { Text("将删除本机保存的全部请求日志明细，无法恢复。近 7 天按日统计与用量汇总会保留。") },
                 confirmButton = {
                     TextButton(onClick = {
                         confirmClear = false
@@ -100,21 +101,22 @@ fun LogsScreen() {
                 onClick = { onlyFailed = !onlyFailed },
                 label = { Text("只看失败") },
             )
-            FilterChip(
-                selected = query.isNotBlank() || onlyFailed,
+            // 这是动作而不是筛选状态，用按钮而不是 FilterChip（避免读屏把“清空筛选”念成已勾选的筛选项）。
+            OutlinedButton(
                 onClick = {
                     query = ""
                     onlyFailed = false
                 },
-                label = { Text("清空筛选") },
-            )
+                enabled = query.isNotBlank() || onlyFailed,
+            ) { Text("清空筛选") }
         }
 
+        val needle = query.trim()
         val visible = logs.filter { log ->
-            val hit = query.isBlank() ||
-                log.model.contains(query, ignoreCase = true) ||
-                log.provider.contains(query, ignoreCase = true) ||
-                log.apiKeyName.contains(query, ignoreCase = true)
+            val hit = needle.isEmpty() ||
+                log.model.contains(needle, ignoreCase = true) ||
+                log.provider.contains(needle, ignoreCase = true) ||
+                log.apiKeyName.contains(needle, ignoreCase = true)
             hit && (!onlyFailed || !log.success)
         }
 
@@ -124,7 +126,21 @@ fun LogsScreen() {
             modifier = Modifier.padding(vertical = 8.dp),
         )
 
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            if (visible.isEmpty()) {
+                item {
+                    Text(
+                        if (logs.isEmpty()) "暂无请求日志" else "没有匹配的请求日志",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
+            }
             items(visible, key = { it.id }) { log ->
                 val open = log.id in expanded
                 SectionCard(
@@ -161,7 +177,7 @@ fun LogsScreen() {
                     }
                     if (!log.success) {
                         Text(
-                            "${log.errorType ?: "error"}: ${log.errorMessage.orEmpty()}",
+                            "${log.errorType?.takeIf { it.isNotBlank() } ?: "error"}: ${log.errorMessage.orEmpty()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -175,11 +191,11 @@ fun LogsScreen() {
                         KeyValueRow("tokens", "输入 ${log.promptTokens} · 输出 ${log.completionTokens} · 合计 ${log.totalTokens}")
                         KeyValueRow("耗时", "${log.durationMs}ms")
                         KeyValueRow("时间", formatTimestamp(log.tsMs))
-                        if (log.errorType != null) {
-                            KeyValueRow("错误类型", log.errorType ?: "")
+                        if (!log.errorType.isNullOrBlank()) {
+                            KeyValueRow("错误类型", log.errorType.orEmpty())
                         }
                         if (!log.errorMessage.isNullOrBlank()) {
-                            KeyValueRow("错误详情", log.errorMessage.orEmpty())
+                            KeyValueRow("错误详情", log.errorMessage.orEmpty(), stacked = true)
                         }
                     }
                 }

@@ -22,6 +22,7 @@ import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import com.agent2api.provider.ValidationResult
 import dev.agent2api.provider.wasm.PluginCallException
+import dev.agent2api.provider.wasm.WireError
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -196,7 +197,7 @@ class WasmProviderAdapter(
     private fun toUpstream(error: Throwable): UpstreamException {
         if (error is PluginCallException) {
             val wire = error.error
-            val status = wire.status ?: if (wire.code == "unsupported") 501 else 502
+            val status = pluginErrorHttpStatus(wire)
             return UpstreamException(
                 status = status,
                 body = GatewayJson.encodeToString(
@@ -205,12 +206,14 @@ class WasmProviderAdapter(
                         putJsonObject("error") {
                             put("message", wire.message)
                             wire.code?.let { put("code", it) }
+                            wire.accountSemantic?.let { put("accountSemantic", it.wireName) }
                         }
                     },
                 ),
                 retryAfterSeconds = wire.resetAt?.let { reset ->
-                    ((reset - System.currentTimeMillis()).coerceAtLeast(0L) + 999) / 1000
+                        ((reset - System.currentTimeMillis()).coerceAtLeast(0L) + 999) / 1000
                 },
+                accountSemantic = wire.accountSemantic,
             )
         }
         return UpstreamException(502, error.message ?: error.javaClass.simpleName)
@@ -237,6 +240,22 @@ class WasmProviderAdapter(
         }
     }
 }
+
+/**
+ * 插件错误转 HTTP：与上游 `plugin_host/rpc.rs::rpc_error` 一致，先按两个宿主固定 code 裁决：
+ * `plugin_request_too_large` -> 413（换账号/重试无意义）、`plugin_resource_limit` -> 503。
+ * 其余 code 保留插件回传的 status（Android 兼容旧插件显式状态）；没有 status 时，
+ * `unsupported` 兜底 501，其余 502。
+ */
+internal fun pluginErrorHttpStatus(wire: WireError): Int =
+    when (wire.code) {
+        "plugin_request_too_large" -> 413
+        "plugin_resource_limit" -> 503
+        else -> wire.status ?: when (wire.code) {
+            "unsupported" -> 501
+            else -> 502
+        }
+    }
 
 /** 把上游 Chat SSE 累积成网关的 [ProviderChunk] 序列。 */
 internal object ChatSseParser {

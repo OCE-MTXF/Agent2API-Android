@@ -65,7 +65,12 @@ object KiroExternalRefresh {
         if (access.isEmpty() || access.length > MAX_ACCESS || access.any { it.isISOControl() }) return null
         val next = (value["refresh_token"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val expiresIn = (value["expires_in"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 }
-        val expiresAt = expiresIn?.let { System.currentTimeMillis().checkedAdd(it * 1000) }
+        // 与桌面端 `external_refresh.rs` 一致：先 checked 乘法再 checked 加法，
+        // `it * 1000` 先溢出再 addExact 会得到一个错误的过期时间。
+        val expiresAt = expiresIn?.let { seconds ->
+            runCatching { Math.multiplyExact(seconds, 1000L) }.getOrNull()
+                ?.let { delta -> System.currentTimeMillis().checkedAdd(delta) }
+        }
         return Result(access, next.ifEmpty { refresh }, expiresAt)
     }
 

@@ -95,13 +95,16 @@ class ImageEditEndpoints(private val deps: GatewayDeps, private val config: Serv
     // ───────────────────────── 请求体解析 ─────────────────────────
 
     private suspend fun parseRequest(call: ApplicationCall): JsonObject {
-        val contentType = call.request.headers[HttpHeaders.ContentType].orEmpty().lowercase()
+        // 媒体类型比较不区分大小写；但 `boundary` 参数（RFC 2046）区分大小写，
+        // 必须从原始头取值，不能把整条 Content-Type 小写后再解析。
+        val rawContentType = call.request.headers[HttpHeaders.ContentType].orEmpty()
+        val contentType = rawContentType.lowercase()
         return when {
             contentType.startsWith("application/json") -> {
                 val parsed = parseJsonBody(call.receiveBodyText(config.maxBodyBytes))
                 parsed as? JsonObject ?: throw GatewayError.badRequest("图片编辑请求必须有效 JSON")
             }
-            contentType.startsWith("multipart/form-data") -> parseMultipart(call, contentType)
+            contentType.startsWith("multipart/form-data") -> parseMultipart(call, rawContentType)
             else -> throw GatewayError.badRequest("图片编辑请使用 multipart/form-data，或 JSON images[].image_url")
         }
     }

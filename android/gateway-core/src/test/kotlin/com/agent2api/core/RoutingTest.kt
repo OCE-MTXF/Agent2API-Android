@@ -179,7 +179,8 @@ class RoutingTest {
         val rejected = checkModelScope("fast", listOf("slow"))!!
         assertEquals(404, rejected.status)
         assertEquals("model_not_found", rejected.code)
-        assertTrue(rejected.message.contains("允许访问范围"))
+        // 上游 `api/pipeline.rs:445-452`：非空模型名单未命中即“模型名单限制”文案。
+        assertTrue(rejected.message.contains("模型名单限制"))
 
         val emptyList = checkModelScope("fast", emptyList())!!
         assertEquals("model_not_found", emptyList.code)

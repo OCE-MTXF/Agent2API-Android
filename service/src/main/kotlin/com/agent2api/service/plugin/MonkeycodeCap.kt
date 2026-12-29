@@ -13,8 +13,11 @@ import java.util.concurrent.Semaphore
  *
  * 逐行对齐桌面端 `plugin_host/wasm/monkeycode_cap.rs`：
  * - 只接受 `monkeycode` / `monkeycode-intl` 两个插件的调用，参数只能是 `{ challenge }`；
- * - 挑战里的 `c`（数量 1..100）、`s`（盐长度 1..64）、`d`（难度 1..4）、`token`（非空 ≤256 位十六进制）、
- *   `expires`（距今 1..600000 毫秒内）任一不合法都按同一个「计算验证无效」错误拒绝；
+ * - 挑战字段与桌面端一致：`token`（非空 ≤256 位十六进制）、`expires`（距今 1..600000 毫秒内）在 `challenge`
+ *   顶层，`c`（数量 1..100）、`s`（盐长度 1..64）、`d`（难度 1..4）在 `challenge.challenge` 内；
+ *   为兼容旧调用方，仅当 `challenge.challenge` 键完全不存在时才回退读取顶层扁平的 `c/s/d`；
+ *   嵌套键一旦存在就只按嵌套解析，字段缺失或非法直接拒绝（不回退扁平），任一字段不合法都按同一个
+ *   「计算验证无效」错误拒绝；
  * - 每个挑战项用 FNV 风格 PRNG 派生盐（`token+index`）与目标十六进制前缀（`token+index+"d"`），
  *   枚举 nonce 直到 SHA-256(salt+nonce) 的高位半字节匹配目标；
  * - 全局最多 2 个并发求解、单次预算 8,000,000 次哈希、到期或超过 60 秒截止即中止。
@@ -54,9 +57,15 @@ object MonkeycodeCap {
         if (providerId !in PROVIDERS) throw MonkeycodeCapException()
         if (params.size != 1 || !params.containsKey("challenge")) throw MonkeycodeCapException()
         val challenge = params["challenge"] as? JsonObject ?: throw MonkeycodeCapException()
-        val count = challenge.strictLong("c")?.takeIf { it in 1L..100L } ?: throw MonkeycodeCapException()
-        val size = challenge.strictLong("s")?.takeIf { it in 1L..64L }?.toInt() ?: throw MonkeycodeCapException()
-        val difficulty = challenge.strictLong("d")?.takeIf { it in 1L..4L }?.toInt() ?: throw MonkeycodeCapException()
+        // 上游桌面端读取 `challenge["challenge"]["c"/"s"/"d"]`（token/expires 仍在 challenge 顶层）；
+        // 旧版 Android 调用方把 c/s/d 与 token/expires 平铺在同一层。嵌套键存在时以上游形状为准且严格校验
+        // （包括 JsonNull / 非对象 / 缺字段都直接拒绝），只有该键完全不存在时才回退旧扁平形状，
+        // 避免两种形状混用或嵌套字段缺失时被顶层扁平值悄悄顶替。
+        val nested = challenge["challenge"]
+        val fields = if (nested == null) challenge else nested as? JsonObject ?: throw MonkeycodeCapException()
+        val count = fields.strictLong("c")?.takeIf { it in 1L..100L } ?: throw MonkeycodeCapException()
+        val size = fields.strictLong("s")?.takeIf { it in 1L..64L }?.toInt() ?: throw MonkeycodeCapException()
+        val difficulty = fields.strictLong("d")?.takeIf { it in 1L..4L }?.toInt() ?: throw MonkeycodeCapException()
         val token = (challenge["token"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?.takeIf { it.isNotEmpty() && it.length <= MAX_TOKEN_LENGTH && it.all { ch -> ch.isHexDigit() } }
             ?: throw MonkeycodeCapException()

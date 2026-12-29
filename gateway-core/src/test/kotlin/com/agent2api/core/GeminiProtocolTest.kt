@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -174,5 +175,117 @@ class GeminiProtocolTest {
         val parts = body["candidates"]!!.jsonArray.single().jsonObject["content"]!!.jsonObject["parts"]!!.jsonArray
         assertEquals(1, parts.size)
         assertEquals("", parts.single().jsonObject["text"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun rejectsContentsThatYieldNoMessages() {
+        val empty = assertThrows(IllegalArgumentException::class.java) {
+            GeminiProtocol.chatFromGemini(json("""{"contents":[]}"""), "gpt-test")
+        }
+        assertEquals("contents 必须包含至少一条消息", empty.message)
+        assertThrows(IllegalArgumentException::class.java) {
+            GeminiProtocol.chatFromGemini(json("""{"contents":[{"role":"user","parts":[]}]}"""), "gpt-test")
+        }
+        // systemInstruction 单独存在时仍算空对话（源项目按 contents 翻译出的对话消息计数）。
+        val systemOnly = assertThrows(IllegalArgumentException::class.java) {
+            GeminiProtocol.chatFromGemini(
+                json("""{"systemInstruction":{"parts":[{"text":"sys"}]},"contents":[]}"""),
+                "gpt-test",
+            )
+        }
+        assertEquals("contents 必须包含至少一条消息", systemOnly.message)
+    }
+
+    @Test
+    fun toolWithoutParametersGetsEmptyObjectSchema() {
+        val request = json(
+            """{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"ping"}]}]}""",
+        )
+        val fn = GeminiProtocol.chatFromGemini(request, "gpt-test")["tools"]!!.jsonArray.single().jsonObject["function"]!!.jsonObject
+        val parameters = fn["parameters"]!!.jsonObject
+        assertEquals("object", parameters["type"]!!.jsonPrimitive.content)
+        assertEquals(0, parameters["properties"]!!.jsonObject.size)
+    }
+
+    @Test
+    fun toolParametersAreNormalizedFromGeminiSchemaDialect() {
+        val request = json(
+            """
+            {"contents":[{"role":"user","parts":[{"text":"hi"}]}],
+             "tools":[{"functionDeclarations":[{"name":"weather","parameters":{
+               "type":"OBJECT","properties":{"city":{"type":"STRING","nullable":true}},"required":["city"]}}]}]}
+            """.trimIndent(),
+        )
+        val fn = GeminiProtocol.chatFromGemini(request, "gpt-test")["tools"]!!.jsonArray.single().jsonObject["function"]!!.jsonObject
+        val parameters = fn["parameters"]!!.jsonObject
+        assertEquals("object", parameters["type"]!!.jsonPrimitive.content)
+        val city = parameters["properties"]!!.jsonObject["city"]!!.jsonObject
+        assertEquals(listOf("string", "null"), city["type"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertNull(city["nullable"])
+        assertEquals("city", parameters["required"]!!.jsonArray.single().jsonPrimitive.content)
+    }
+
+    @Test
+    fun anyModeOnlyPinsAFunctionWhenExactlyOneIsAllowed() {
+        val multiple = GeminiProtocol.chatFromGemini(
+            json(
+                """{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["a","b"]}}}""",
+            ),
+            "gpt-test",
+        )
+        assertEquals("required", multiple["tool_choice"]!!.jsonPrimitive.content)
+        val single = GeminiProtocol.chatFromGemini(
+            json(
+                """{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["a"]}}}""",
+            ),
+            "gpt-test",
+        )
+        assertEquals("a", single["tool_choice"]!!.jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun generationConfigForwardsPenaltiesSeedCandidateCountAndThinking() {
+        val request = json(
+            """
+            {"contents":[{"role":"user","parts":[{"text":"hi"}]}],
+             "generationConfig":{"maxOutputTokens":0,"candidateCount":2,"presencePenalty":0.5,"frequencyPenalty":0.25,
+               "seed":42,"thinkingConfig":{"thinkingBudget":2048},
+               "responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"ok":{"type":"BOOLEAN"}}}}}
+            """.trimIndent(),
+        )
+        val chat = GeminiProtocol.chatFromGemini(request, "gpt-test")
+        assertNull(chat["max_tokens"])
+        assertEquals(2, chat["n"]!!.jsonPrimitive.int)
+        assertEquals(0.5, chat["presence_penalty"]!!.jsonPrimitive.content.toDouble(), 0.0001)
+        assertEquals(0.25, chat["frequency_penalty"]!!.jsonPrimitive.content.toDouble(), 0.0001)
+        assertEquals(42L, chat["seed"]!!.jsonPrimitive.content.toLong())
+        assertEquals("medium", chat["reasoning_effort"]!!.jsonPrimitive.content)
+        val format = chat["response_format"]!!.jsonObject
+        assertEquals("json_schema", format["type"]!!.jsonPrimitive.content)
+        val wrapper = format["json_schema"]!!.jsonObject
+        assertEquals("response", wrapper["name"]!!.jsonPrimitive.content)
+        val schema = wrapper["schema"]!!.jsonObject
+        assertEquals("object", schema["type"]!!.jsonPrimitive.content)
+        assertEquals("boolean", schema["properties"]!!.jsonObject["ok"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun thinkingLevelAliasesNormalizeToXhigh() {
+        val chat = GeminiProtocol.chatFromGemini(
+            json("""{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"extra-high"}}}"""),
+            "gpt-test",
+        )
+        assertEquals("xhigh", chat["reasoning_effort"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun usageMetadataEmitsCacheHitsAndFloorsTotal() {
+        val usage = GeminiProtocol.usageMetadata(
+            ProviderUsage(promptTokens = 11, completionTokens = 5, totalTokens = 3, cacheReadTokens = 4),
+        )
+        assertEquals(16, usage["totalTokenCount"]!!.jsonPrimitive.int)
+        assertEquals(4, usage["cachedContentTokenCount"]!!.jsonPrimitive.int)
+        val plain = GeminiProtocol.usageMetadata(ProviderUsage(promptTokens = 1, completionTokens = 1))
+        assertNull(plain["cachedContentTokenCount"])
     }
 }

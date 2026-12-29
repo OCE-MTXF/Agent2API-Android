@@ -39,10 +39,12 @@ class GeminiEndpoints(private val deps: GatewayDeps, private val chats: ChatEndp
     suspend fun getModel(call: ApplicationCall, tail: String) {
         call.applyCors()
         try {
-            geminiScope(call)
+            val scope = geminiScope(call)
             val target = GeminiProtocol.stripModelsPrefix(tail.trimStart('/'))
             if (target.isEmpty()) throw GatewayError(404, "模型不存在")
-            val data = modelListPayload(deps.catalogProvider.current(), null)["data"] as? JsonArray
+            // 源项目 api/gemini.rs 的 get_model 与 list_models 使用同一份 scope 过滤：
+            // 带 Key 且受限时，范围外的模型即便存在也必须回 404。
+            val data = modelListPayload(deps.catalogProvider.current(), scope)["data"] as? JsonArray
                 ?: JsonArray(emptyList())
             val found = data.firstOrNull { element ->
                 (element as? JsonObject)?.str("id")?.equals(target, ignoreCase = true) == true

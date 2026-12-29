@@ -56,18 +56,25 @@ class DecisionEndpoints(private val deps: GatewayDeps, private val config: Serve
                 DecisionProtocol.DECISIONS -> "决策（Decisions）"
                 DecisionProtocol.SYSTEM_ONE -> "决策（System One）"
             }
-            val body = forwarder.forward(
-                payload = payload,
-                resolved = resolved,
-                requestId = requestId,
-                nowMs = startedAt,
-                tracker = tracker,
-                label = label,
-                supports = { adapter, providerConfig -> adapter.supportsDecisions(providerConfig) },
-                send = { adapter, ctx, p ->
-                    adapter.decisions(DecisionRequest(p, ctx.upstreamModel, clientProtocol), ctx)
-                },
-            )
+            val body = try {
+                forwarder.forward(
+                    payload = payload,
+                    resolved = resolved,
+                    requestId = requestId,
+                    nowMs = startedAt,
+                    tracker = tracker,
+                    label = label,
+                    supports = { adapter, providerConfig -> adapter.supportsDecisions(providerConfig) },
+                    send = { adapter, ctx, p ->
+                        adapter.decisions(DecisionRequest(p, ctx.upstreamModel, clientProtocol), ctx)
+                    },
+                )
+            } catch (error: DecisionProtocolException) {
+                // 协议翻译失败说明客户端请求在该上游协议下无法满足（如 System One 的 box 题型
+                // 无法转成 Decisions 协议），属请求方错误；对齐源 `custom/forward/decisions.rs`
+                // 把 translate_request 的失败按 400 返回，而不是落进 500 兜底。
+                throw GatewayError.badRequest(error.message ?: "决策请求无法转换为上游协议")
+            }
             call.respondJson(200, body)
             record(requestId, startedAt, model, clientProtocol, tracker, true, 200, body, null, auth)
         } catch (error: GatewayError) {

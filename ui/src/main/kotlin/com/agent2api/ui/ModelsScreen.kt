@@ -58,6 +58,7 @@ fun ModelsScreen() {
     var version by remember { mutableIntStateOf(0) }
     var dialog by remember { mutableStateOf<BindingDialogState?>(null) }
     var syncMessage by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteIndex by remember { mutableStateOf<Int?>(null) }
 
     // 可选提供商：插件提供商 + 已建的自定义上游 + 内置 OpenAI 兼容。
     val providerOptions = remember(pluginProviders, bindings, version) {
@@ -68,10 +69,12 @@ fun ModelsScreen() {
     }
 
     LaunchedEffect(version) {
-        storage.refresh()
-        bindings = storage.listModelBindings().sortedWith(compareBy({ it.model }, { it.priority }))
-        defaultModel = storage.setting(GatewaySettingKeys.DEFAULT_MODEL, "")
-        usage = usageOf(storage.recentLogs(200))
+        runCatching {
+            storage.refresh()
+            bindings = storage.listModelBindings().sortedWith(compareBy({ it.model }, { it.priority }))
+            defaultModel = storage.setting(GatewaySettingKeys.DEFAULT_MODEL, "")
+            usage = usageOf(storage.recentLogs(200))
+        }.onFailure { syncMessage = "读取失败：${it.message ?: it.javaClass.simpleName}" }
     }
 
     val chains = remember(bindings) { ModelBindingRules.failoverOrder(bindings) }
@@ -91,8 +94,9 @@ fun ModelsScreen() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     scope.launch {
-                        storage.setDefaultModel(defaultModel.trim().ifBlank { null })
-                        version++
+                        runCatching { storage.setDefaultModel(defaultModel.trim().ifBlank { null }) }
+                            .onSuccess { version++ }
+                            .onFailure { syncMessage = "保存失败：${it.message ?: it.javaClass.simpleName}" }
                     }
                 }) { Text("保存") }
                 OutlinedButton(onClick = { version++ }) { Text("刷新") }
@@ -112,13 +116,15 @@ fun ModelsScreen() {
             OutlinedButton(
                 onClick = {
                     scope.launch {
-                        val outcome = ModelSync.run(storage, GatewayRuntime.plugins())
-                        syncMessage = buildString {
-                            append("发现 ${outcome.discovered} 个模型")
-                            if (outcome.added > 0) append("，新增 ${outcome.added} 条映射")
-                            if (outcome.providers.isNotEmpty()) append("（${outcome.providers.joinToString(", ")}）")
-                            if (outcome.errors.isNotEmpty()) append("；失败：${outcome.errors.joinToString("；")}")
-                        }
+                        syncMessage = runCatching {
+                            val outcome = ModelSync.run(storage, GatewayRuntime.plugins())
+                            buildString {
+                                append("发现 ${outcome.discovered} 个模型")
+                                if (outcome.added > 0) append("，新增 ${outcome.added} 条映射")
+                                if (outcome.providers.isNotEmpty()) append("（${outcome.providers.joinToString(", ")}）")
+                                if (outcome.errors.isNotEmpty()) append("；失败：${outcome.errors.joinToString("；")}")
+                            }
+                        }.getOrElse { "同步失败：${it.message ?: it.javaClass.simpleName}" }
                         version++
                     }
                 },
@@ -155,24 +161,21 @@ fun ModelsScreen() {
                             checked = binding.enabled,
                             onCheckedChange = { enabled ->
                                 scope.launch {
-                                    storage.replaceModelBindings(
-                                        bindings.mapIndexed { i, item ->
-                                            if (i == index) item.copy(enabled = enabled) else item
-                                        },
-                                    )
-                                    version++
+                                    runCatching {
+                                        storage.replaceModelBindings(
+                                            bindings.mapIndexed { i, item ->
+                                                if (i == index) item.copy(enabled = enabled) else item
+                                            },
+                                        )
+                                    }.onSuccess { version++ }
+                                        .onFailure { syncMessage = "切换失败：${it.message ?: it.javaClass.simpleName}" }
                                 }
                             },
                         )
                         TextButton(onClick = { dialog = BindingDialogState(index = index, initial = binding) }) {
                             Text("编辑")
                         }
-                        TextButton(onClick = {
-                            scope.launch {
-                                storage.replaceModelBindings(bindings.filterIndexed { i, _ -> i != index })
-                                version++
-                            }
-                        }) { Text("删除") }
+                        TextButton(onClick = { pendingDeleteIndex = index }) { Text("删除") }
                     }
                 }
             }
@@ -189,11 +192,37 @@ fun ModelsScreen() {
                 scope.launch {
                     val next = if (state.index == null) bindings + binding
                     else bindings.mapIndexed { i, item -> if (i == state.index) binding else item }
-                    storage.replaceModelBindings(next)
-                    dialog = null
-                    version++
+                    runCatching { storage.replaceModelBindings(next) }
+                        .onSuccess {
+                            dialog = null
+                            version++
+                        }
+                        .onFailure { syncMessage = "保存失败：${it.message ?: it.javaClass.simpleName}" }
                 }
             },
+        )
+    }
+
+    pendingDeleteIndex?.let { index ->
+        val target = bindings.getOrNull(index)
+        AlertDialog(
+            onDismissRequest = { pendingDeleteIndex = null },
+            title = { Text("删除模型映射") },
+            text = {
+                Text("确定删除映射「${target?.model ?: ""}」？删除后外部请求将无法再解析该模型名。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteIndex = null
+                    scope.launch {
+                        runCatching {
+                            storage.replaceModelBindings(bindings.filterIndexed { i, _ -> i != index })
+                        }.onSuccess { version++ }
+                            .onFailure { syncMessage = "删除失败：${it.message ?: it.javaClass.simpleName}" }
+                    }
+                }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteIndex = null }) { Text("取消") } },
         )
     }
 }

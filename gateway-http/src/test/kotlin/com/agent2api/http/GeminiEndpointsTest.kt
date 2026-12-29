@@ -2,6 +2,7 @@ package com.agent2api.http
 
 import com.agent2api.provider.ProviderChunk
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -282,5 +283,84 @@ class GeminiEndpointsTest {
 
         assertEquals(HttpStatusCode.NotFound, response.status)
         assertTrue(response.bodyAsText().contains("\"status\":\"NOT_FOUND\""))
+    }
+
+    @Test
+    fun getModelHonorsScopedKey() = testApplication {
+        val deps = testDeps(
+            keys = listOf(
+                ApiKeyRecord(id = 7, name = "限定 Key", key = "sk-scope", scopeModels = listOf("other-model")),
+                ApiKeyRecord(id = 1, name = "测试 Key", key = "sk-test"),
+            ),
+        )
+        application { gatewayModule(deps, ServerConfig()) }
+
+        val denied = client.get("/v1beta/models/gpt-test?key=sk-scope")
+        assertEquals(HttpStatusCode.NotFound, denied.status)
+        assertTrue(denied.bodyAsText().contains("\"status\":\"NOT_FOUND\""))
+
+        val allowed = client.get("/v1beta/models/gpt-test?key=sk-test")
+        assertEquals(HttpStatusCode.OK, allowed.status)
+        assertTrue(allowed.bodyAsText().contains("\"name\":\"models/gpt-test\""))
+    }
+
+    @Test
+    fun generateContentWithEmptyContentsIsRejected() = testApplication {
+        val provider = FakeProvider()
+        application { gatewayModule(testDeps(provider = provider), ServerConfig()) }
+
+        val response = client.post("/v1beta/models/gpt-test:generateContent?key=sk-test") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"contents":[]}""")
+        }
+
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body.contains("\"status\":\"INVALID_ARGUMENT\""))
+        assertTrue(body.contains("contents 必须包含至少一条消息"))
+        assertTrue(provider.calls.isEmpty())
+    }
+
+    @Test
+    fun generateContentAcceptsGoogApiKeyHeader() = testApplication {
+        val provider = FakeProvider()
+        application { gatewayModule(testDeps(provider = provider), ServerConfig()) }
+
+        val response = client.post("/v1beta/models/gpt-test:generateContent") {
+            contentType(ContentType.Application.Json)
+            header("x-goog-api-key", "sk-test")
+            setBody("""{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}""")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(1, provider.calls.size)
+    }
+
+    @Test
+    fun altSseIsIgnoredOnNonStreamingGenerateContent() = testApplication {
+        val provider = FakeProvider()
+        application { gatewayModule(testDeps(provider = provider), ServerConfig()) }
+
+        val response = client.post("/v1beta/models/gpt-test:generateContent?alt=sse&key=sk-test") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}""")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertTrue(response.contentType()?.match(ContentType.Application.Json) == true)
+        assertFalse(response.bodyAsText().startsWith("data: "))
+    }
+
+    @Test
+    fun unsupportedActionIsEnvelopedWithActionName() = testApplication {
+        application { gatewayModule(testDeps(), ServerConfig()) }
+
+        val response = client.post("/v1beta/models/gpt-test:doSomething?key=sk-test") {
+            contentType(ContentType.Application.Json)
+            setBody("{}")
+        }
+
+        assertEquals(HttpStatusCode.NotFound, response.status)
+        assertTrue(response.bodyAsText().contains("不支持的 Gemini 动作 :doSomething"))
     }
 }

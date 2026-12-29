@@ -2,11 +2,16 @@ package com.agent2api.provider.openai
 
 import com.agent2api.core.SseFrame
 import com.agent2api.provider.ChatRequest
+import com.agent2api.provider.EmbeddingsRequest
+import com.agent2api.provider.ImageEditRequest
+import com.agent2api.provider.ImageGenerationRequest
 import com.agent2api.provider.OutboundRequest
 import com.agent2api.provider.ProviderChunk
 import com.agent2api.provider.ProviderConfig
 import com.agent2api.provider.ProviderContext
 import com.agent2api.provider.ProviderCredentials
+import com.agent2api.provider.RerankRequest
+import com.agent2api.provider.SpeechRequest
 import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import com.agent2api.provider.UpstreamHttp
@@ -15,10 +20,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -168,6 +176,30 @@ class OpenAiCompatProviderTest {
         assertEquals(3, usage.promptTokens)
         assertEquals(5, usage.completionTokens)
         assertEquals(8, usage.totalTokens)
+        assertEquals(null, usage.cacheReadTokens)
+        assertEquals(null, usage.cacheCreationTokens)
+    }
+
+    @Test
+    fun streamChatCollectsCacheUsageAliases() = runTest {
+        val sse = buildString {
+            append("data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+            append(
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100," +
+                    "\"completion_tokens\":5,\"total_tokens\":105,\"prompt_tokens_details\":{\"cached_tokens\":0}," +
+                    "\"cache_read_input_tokens\":4800,\"cache_creation_input_tokens\":50}}\n\n",
+            )
+        }
+        val provider = OpenAiCompatProvider(
+            FakeHttp { response(body = sse, headers = mapOf("Content-Type" to "text/event-stream")) },
+        )
+
+        val usage = provider.streamChat(request(stream = true), context()).toList()
+            .filterIsInstance<ProviderChunk.Usage>().single()
+
+        assertEquals(100, usage.promptTokens)
+        assertEquals(4800, usage.cacheReadTokens)
+        assertEquals(50, usage.cacheCreationTokens)
     }
 
     @Test
@@ -228,7 +260,26 @@ class OpenAiCompatProviderTest {
         assertNotNull(parsed.usage)
         assertEquals(10, parsed.usage!!.promptTokens)
         assertEquals(14, parsed.usage!!.totalTokens)
+        assertEquals(0, parsed.usage!!.cacheReadTokens)
+        assertEquals(0, parsed.usage!!.cacheCreationTokens)
         assertEquals("tool_calls", parsed.finishReason)
+    }
+
+    @Test
+    fun chatCompletionParsesCacheUsage() = runTest {
+        val provider = OpenAiCompatProvider(
+            FakeHttp {
+                response(
+                    body = """{"choices":[{"message":{"content":"a"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":4,"total_tokens":24,"prompt_tokens_details":{"cached_tokens":16},"cache_creation_input_tokens":3}}""",
+                    headers = mapOf("Content-Type" to "application/json"),
+                )
+            },
+        )
+
+        val parsed = provider.chatCompletion(request(), context())
+
+        assertEquals(16, parsed.usage!!.cacheReadTokens)
+        assertEquals(3, parsed.usage!!.cacheCreationTokens)
     }
 
     @Test
@@ -324,5 +375,204 @@ class OpenAiCompatProviderTest {
         val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
         val frames: List<ProviderChunk> = provider.parseSseFrame(SseFrame(null, "[DONE]"), 200, emptyMap())
         assertTrue(frames.isEmpty())
+    }
+
+    // ── Embeddings ──
+
+    @Test
+    fun embeddingsPostsToEmbeddingsEndpointAndRewritesModel() = runTest {
+        val http = FakeHttp {
+            response(body = """{"object":"list","data":[{"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":2,"total_tokens":2}}""")
+        }
+        val provider = OpenAiCompatProvider(http)
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("input", "hi")
+        }
+
+        val result = provider.embeddings(EmbeddingsRequest(payload, "real-model"), context())
+
+        assertEquals(1, (result["data"] as kotlinx.serialization.json.JsonArray).size)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/embeddings", sent.url)
+        assertEquals("Bearer sk-upstream", sent.headers["Authorization"])
+        assertTrue(sent.body!!.contains("\"model\":\"real-model\""))
+        assertTrue(sent.body!!.contains("\"input\":\"hi\""))
+    }
+
+    @Test
+    fun embeddingsSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsEmbeddings(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsEmbeddings(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
+    }
+
+    // ── Rerank ──
+
+    @Test
+    fun rerankPostsToRerankEndpointAndRewritesModel() = runTest {
+        val http = FakeHttp {
+            response(body = """{"results":[{"index":0,"relevance_score":0.9}],"usage":{"prompt_tokens":2,"total_tokens":2}}""")
+        }
+        val provider = OpenAiCompatProvider(http)
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("query", "hi")
+            putJsonArray("documents") { add(JsonPrimitive("doc")) }
+        }
+
+        val result = provider.rerank(RerankRequest(payload, "real-model"), context())
+
+        assertEquals(1, (result["results"] as kotlinx.serialization.json.JsonArray).size)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/rerank", sent.url)
+        assertTrue(sent.body!!.contains("\"model\":\"real-model\""))
+        assertTrue(sent.body!!.contains("\"query\":\"hi\""))
+    }
+
+    @Test
+    fun rerankSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsRerank(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsRerank(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
+    }
+
+    // ── Images ──
+
+    @Test
+    fun imagesPostsToGenerationsEndpointAndRewritesModel() = runTest {
+        val http = FakeHttp {
+            response(body = """{"created":1,"data":[{"b64_json":"AAA"}]}""")
+        }
+        val provider = OpenAiCompatProvider(http)
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("prompt", "一只猫")
+        }
+
+        val result = provider.generateImages(ImageGenerationRequest(payload, "real-model"), context())
+
+        assertEquals(1, (result["data"] as kotlinx.serialization.json.JsonArray).size)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/images/generations", sent.url)
+        assertTrue(sent.body!!.contains("\"model\":\"real-model\""))
+        assertTrue(sent.body!!.contains("\"prompt\":\"一只猫\""))
+    }
+
+    @Test
+    fun imageGenerationSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsImageGeneration(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsImageGeneration(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
+    }
+
+    @Test
+    fun imagesEditPostsMultipartWithDataUrlFile() = runTest {
+        val http = FakeHttp {
+            response(body = """{"created":1,"data":[{"b64_json":"AAA"}]}""")
+        }
+        val provider = OpenAiCompatProvider(http)
+        val inline = "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3))
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("prompt", "把背景换成蓝色")
+            put("n", 1)
+            putJsonArray("images") {
+                add(buildJsonObject { put("image_url", inline) })
+            }
+        }
+
+        val result = provider.editImages(ImageEditRequest(payload, "real-model"), context())
+
+        assertEquals(1, (result["data"] as kotlinx.serialization.json.JsonArray).size)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/images/edits", sent.url)
+        assertTrue(sent.headers["Content-Type"]!!.startsWith("multipart/form-data; boundary="))
+        val multipart = String(sent.bodyBytes!!, Charsets.ISO_8859_1)
+        assertTrue(multipart.contains("name=\"image\"; filename=\"image0.png\""))
+        assertTrue(multipart.contains("name=\"model\"") && multipart.contains("real-model"))
+        assertTrue(multipart.contains("name=\"prompt\""))
+        assertTrue(multipart.contains("name=\"n\""))
+    }
+
+    @Test
+    fun imageEditingSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsImageEditing(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsImageEditing(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
+    }
+
+    @Test
+    fun speechPostsJsonAndReturnsBytesWithContentType() = runTest {
+        val bytes = byteArrayOf(0x49, 0x44, 0x33, 0x07)
+        val http = FakeHttp {
+            UpstreamHttpResponse(200, mapOf("content-type" to "audio/mpeg; charset=binary"), flowOf(bytes))
+        }
+        val provider = OpenAiCompatProvider(http)
+        val payload = buildJsonObject {
+            put("model", "public-model")
+            put("input", "你好")
+            put("voice", "alloy")
+            put("response_format", "mp3")
+        }
+
+        val audio = provider.speech(SpeechRequest(payload, "real-model"), context())
+
+        org.junit.Assert.assertArrayEquals(bytes, audio.bytes)
+        assertEquals("audio/mpeg; charset=binary", audio.contentType)
+        val sent = http.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://api.example.com/v1/audio/speech", sent.url)
+        assertTrue(sent.body!!.contains("\"model\":\"real-model\""))
+        assertTrue(sent.body!!.contains("\"voice\":\"alloy\""))
+        assertEquals("Bearer sk-upstream", sent.headers["Authorization"])
+    }
+
+    @Test
+    fun speechThrowsUpstreamExceptionOnError() = runTest {
+        val http = FakeHttp { response(status = 400, body = """{"error":{"message":"bad voice"}}""") }
+        val provider = OpenAiCompatProvider(http)
+
+        try {
+            provider.speech(
+                SpeechRequest(buildJsonObject { put("model", "m"); put("input", "x"); put("voice", "v") }, "real-model"),
+                context(),
+            )
+            fail("应当抛 UpstreamException")
+        } catch (error: UpstreamException) {
+            assertEquals(400, error.status)
+            assertTrue(error.body.contains("bad voice"))
+        }
+    }
+
+    @Test
+    fun speechSupportedOnlyForOpenAiProtocol() {
+        val provider = OpenAiCompatProvider(FakeHttp { error("no http expected") })
+        assertTrue(provider.supportsSpeech(ProviderConfig(providerId = "p")))
+        assertTrue(
+            !provider.supportsSpeech(
+                ProviderConfig(providerId = "p", settings = buildJsonObject { put("upstreamProtocol", "anthropic") }),
+            ),
+        )
     }
 }

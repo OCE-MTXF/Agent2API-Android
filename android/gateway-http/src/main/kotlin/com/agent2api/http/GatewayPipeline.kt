@@ -1,6 +1,7 @@
 package com.agent2api.http
 
 import com.agent2api.core.AccountSelector
+import com.agent2api.core.AccountErrorSemantics
 import com.agent2api.core.GatewayError
 import com.agent2api.core.GatewayJson
 import com.agent2api.core.ResolvedModel
@@ -125,6 +126,8 @@ class GatewayPipeline(private val deps: GatewayDeps, private val config: ServerC
                         message = message,
                         retryAfterSeconds = upstream.retryAfterSeconds,
                         upstreamCode = classified.upstreamCode(),
+                        accountSemantic = upstream.accountSemantic
+                            ?: AccountErrorSemantics.fromErrorBody(upstream.body),
                     )
 
                     when (classified) {
@@ -178,7 +181,8 @@ class GatewayPipeline(private val deps: GatewayDeps, private val config: ServerC
      *  - 尝试后全部 429 → 429「所有账号均已禁用，无账号可转发：请在账号页启用至少一个账号」；
      *  - 没有任何账号 / 全被禁用 → 503。
      */
-    private fun exhaustedError(provider: String, attempted: Boolean, nowMs: Long): GatewayError {
+    /** 供其它入口（如 Embeddings）复用同一套「账号用尽」文案。 */
+    internal fun exhaustedError(provider: String, attempted: Boolean, nowMs: Long): GatewayError {
         val all = deps.accounts.listAccounts()
         val providerAccounts = all.filter { it.provider.equals(provider, ignoreCase = true) }
         if (providerAccounts.isEmpty()) {

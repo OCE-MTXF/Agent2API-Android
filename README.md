@@ -5,9 +5,9 @@
 
 ## 这是什么
 
-- 手机端直接承载网关：前台服务 + 本地 HTTP 服务（默认 `0.0.0.0:3065`），同一局域网的其他设备都能调用。
+- 手机端直接承载网关：前台服务 + 本地 HTTP 服务（默认 `127.0.0.1:3065`，仅本机可访问；需要同一局域网其他设备调用时，在「设置」里把监听地址改为 `0.0.0.0`）。
 - 多种入口协议：OpenAI Chat / Responses（含 WebSocket）、Anthropic Messages、Google Gemini、Claude Desktop 3P、图片 / 重排 / 嵌入 / 语音 / 决策、Ollama 探针与对话等，详见下方「协议支持」。
-- 上游协议可选 OpenAI Chat / OpenAI Responses / Anthropic Messages，按供应商配置切换，并在必要时做协议互转。
+- 上游协议可选 OpenAI Chat / OpenAI Responses / Anthropic Messages / Decisions / System One / Gemini TTS（`tts`、`gemini_tts`），按供应商配置切换，并在必要时做协议互转。
 - 账号、网关 Key、模型绑定、请求日志全部落 SQLite，密钥用 Android Keystore 派生的 AES-GCM 加密。
 
 ## 功能一览
@@ -25,7 +25,7 @@
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Java\jdk-17.0.4"
 $env:ANDROID_HOME = "C:\Users\<you>\AppData\Local\Android\Sdk"
-gradle :app:assembleDebug
+.\gradlew :app:assembleDebug
 ```
 
 产物：`app/build/outputs/apk/debug/app-debug.apk`（约 13 MB）。安装后在「仪表盘 → 启动」拉起网关，
@@ -42,7 +42,7 @@ gradle :app:assembleDebug
 | OpenAI Embeddings | `POST /v1/embeddings` | 校验规则与桌面版一致，响应体原样透传；Anthropic 协议上游回 501 |
 | Rerank 重排 | `POST /v1/rerank` | 校验规则与桌面版一致（多模态 query/documents、top_n/rank_fields 等），响应体原样透传 |
 | 图片生成 / 编辑 | `POST /v1/images/generations`、`POST /v1/images/edits`、`GET /v1/images/files/{id}` | 非流式，校验规则与桌面版一致；`model` 可省略，缺省时按模型目录顺序自动挑选第一个「适配器声明支持该操作且 Provider 已启用」的图片模型（无候选回 503，同样受网关 Key 的模型名单限制；对齐桌面版 `resolve_model`）。编辑支持 multipart（`image`/`image[]` 等字段）与 JSON `images[].image_url`；参考图接受 `data:image/...;base64` 内联图与无凭证的 http(s) 外链——外链由安全下载器回源（仅公网地址、不带账号凭证与 Cookie、最多 4 次跳转、单张 ≤32 MiB、总时限 15 秒），下载或校验失败按桌面版口径回 400，单张仍限 10 MiB。生成结果按桌面版 `image_output` 归一：`b64_json` 校验后内联返回（标准 base64），`response_format=url` 时无转码需求的上游链接原样透传，内联/需转码的图片写入内存短期缓存（默认 128 MiB、1 小时过期、`AGENT2API_IMAGE_CACHE_MB` 可调，淘汰最久未用）并改写为 `{网关}/v1/images/files/{id}`——该下载链接免网关鉴权、响应只带 `Content-Type` / `Cache-Control: private, no-store` / `X-Content-Type-Options: nosniff`，失效统一 404；`output_format`（png/jpeg/webp）与 `output_compression`（仅 jpeg）通过 `BitmapFactory`/`Bitmap.compress` 转码 |
-| 语音合成 | `POST /v1/audio/speech` | OpenAI 兼容入站（`input`/`voice`/`response_format`/`speed`/`instructions`），上游返回的音频字节与 content-type 原样透传；桌面版无此入口，属 Android 新增能力（手机端离线朗读、听书等场景） |
+| 语音合成 | `POST /v1/audio/speech` | OpenAI 兼容入站（`input`/`voice`/`response_format`/`speed`/`instructions`），上游返回的音频字节与 content-type 原样透传；桌面端 v3.7.6 起也有该入口，Android 侧按同一口径实现（手机端离线朗读、听书等场景） |
 | 语音转写 / 翻译 | `POST /v1/audio/transcriptions`、`POST /v1/audio/translations` | multipart 上传音频（`file` 必填，≤25MB），`model`/`prompt`/`response_format`/`temperature`（转写另有 `language`）校验后转给上游，返回的 json/text/srt/vtt 字节与 content-type 原样透传；桌面版同样无此入口，属 Android 新增能力 |
 | 决策模型 | `POST /v1/decisions`、`POST /v1/systemone` | 与桌面版一致的决策入口：客户端协议由路由决定，账号的「上游协议」可配成 Decisions / System One，两者不一致时自动双向翻译（`input`↔`state`、`questions` 数组↔对象、`answers` 回程翻译）；校验规则逐条对齐源项目，火山方舟的 System One 自动补 `ark-beta-systemone-api` |
 | 模型列表 | `GET /v1/models` | 兼容 OpenAI 与 Anthropic 两种展示 |
