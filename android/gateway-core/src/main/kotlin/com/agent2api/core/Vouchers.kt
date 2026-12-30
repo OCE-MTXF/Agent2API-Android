@@ -10,7 +10,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import java.net.URI
+import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 import java.util.Locale
 
@@ -29,7 +29,8 @@ import java.util.Locale
  * 与上游的 Kotlin 适配（行为等价）：
  * - Rust 的 `ClaimedRecord` 原地 `enrich` 改为返回新对象 + `changed` 标志
  *   （[ClaimedRecordEnrichment]），调用方据此决定是否回写 KV；
- * - JS `new URL` 用 `java.net.URI` 表达；解析前按 WHATWG URL 的做法去掉首尾空白，
+ * - JS `new URL` 按 WHATWG URL 的特殊协议规则在纯代码里解析（去 C0/空格、去 tab/LF/CR、
+ *   反斜杠等同斜杠、百分号主机解码、IDN/全角点归一化、点段路径归一化、端口范围校验），
  *   拒绝畸形 URL、带用户信息的链接与占位符域名；
  * - 排序并列时按 UTF-8 字节序比较 `campaignId`，对齐 Rust `str::cmp`；
  * - 写回 map 仍用 `LinkedHashMap` 保持键的插入位置，对齐 `serde_json::Map::insert`。
@@ -99,9 +100,9 @@ data class ClaimedRecord(
         fun fromJson(obj: JsonObject): ClaimedRecord? {
             val code = obj.requiredString("code") ?: return null
             val inviteUrl = obj.requiredString("inviteUrl") ?: return null
-            val claimedAtPrimitive = obj["claimedAt"] as? JsonPrimitive ?: return null
-            if (claimedAtPrimitive.isString || claimedAtPrimitive is JsonNull) return null
-            val claimedAt = claimedAtPrimitive.longOrNull ?: return null
+            val claimedAt = (obj["claimedAt"] as? JsonPrimitive)
+                ?.let(::strictI64OrNull)
+                ?: return null
 
             fun optional(key: String): String? =
                 if (!obj.containsKey(key)) "" else obj.requiredString(key)
@@ -163,11 +164,18 @@ data class ActiveVoucherPayload(
         )
     }
 
-    /** 编码为上游 `active` 路由的两种固定形态。 */
+    /**
+     * 编码为上游 `active` 路由的两种固定形态。
+     *
+     * 活动：`{active, campaign, claimed, history}`，其中 campaign/claimed 在缺失时也显式为
+     * `null`（`vouchers.rs:324,338-343` 的 `json!`）；停投：只有 `{active:false, history}`。
+     */
     fun toJson(): JsonObject = buildJsonObject {
         put("active", active)
-        campaign?.let { put("campaign", it.toJson()) }
-        if (active) put("claimed", claimed?.toJson() ?: JsonNull)
+        if (active) {
+            put("campaign", campaign?.toJson() ?: JsonNull)
+            put("claimed", claimed?.toJson() ?: JsonNull)
+        }
         put("history", buildJsonArray { history.forEach { add(it.toJson()) } })
     }
 }
@@ -191,9 +199,7 @@ data class ClaimVoucherPayload(
             code = obj.str("code"),
             campaignId = obj.str("campaignId"),
             inviteUrl = obj.str("inviteUrl"),
-            claimedAt = (obj["claimedAt"] as? JsonPrimitive)
-                ?.takeIf { !it.isString && it !is JsonNull }
-                ?.longOrNull,
+            claimedAt = (obj["claimedAt"] as? JsonPrimitive)?.let(::strictI64OrNull),
             message = obj.str("message"),
         )
     }
@@ -308,20 +314,20 @@ fun buildPartnerVoucherItems(payload: ActiveVoucherPayload?): List<PartnerVouche
     }
 
     for (raw in payload.history) {
-        val code = raw.code.trim()
+        val code = jsTrim(raw.code)
         if (code.isEmpty()) continue
-        val id = raw.campaignId.trim().ifEmpty { "claimed-${code.take(8)}" }
+        val id = jsTrim(raw.campaignId).ifEmpty { "claimed-${code.take(8)}" }
         if (!seen.add(id)) continue
         val inviteUrl = if (isSafeVoucherHttps(raw.inviteUrl)) raw.inviteUrl else ""
         items.add(
             PartnerVoucherItem(
                 id = id,
-                sponsorName = raw.sponsorName.trim().ifEmpty { DEFAULT_SPONSOR_NAME },
-                headline = raw.headline.trim().ifEmpty { DEFAULT_HEADLINE },
-                description = raw.description.trim(),
+                sponsorName = jsTrim(raw.sponsorName).ifEmpty { DEFAULT_SPONSOR_NAME },
+                headline = jsTrim(raw.headline).ifEmpty { DEFAULT_HEADLINE },
+                description = jsTrim(raw.description),
                 inviteUrl = inviteUrl,
-                imageUrl = raw.imageUrl.trim(),
-                imageDarkUrl = raw.imageDarkUrl.trim(),
+                imageUrl = jsTrim(raw.imageUrl),
+                imageDarkUrl = jsTrim(raw.imageDarkUrl),
                 active = false,
                 claimed = raw.copy(campaignId = id, code = code, inviteUrl = inviteUrl),
             ),
@@ -336,10 +342,8 @@ fun buildPartnerVoucherItems(payload: ActiveVoucherPayload?): List<PartnerVouche
  * 对齐上游 `isSafeVoucherHttps`（WHATWG `new URL` 会先去掉首尾空白）。
  */
 fun isSafeVoucherHttps(value: String): Boolean {
-    val uri = parseUri(value.trim()) ?: return false
-    return uri.scheme.equals("https", ignoreCase = true) &&
-        uri.rawUserInfo.isNullOrEmpty() &&
-        !uri.host.isNullOrBlank()
+    val url = parseWhatwgUrl(value) ?: return false
+    return url.username.isEmpty() && url.password.isEmpty()
 }
 
 /**
@@ -352,17 +356,15 @@ fun isSafeVoucherHttps(value: String): Boolean {
  * 注意：这里只校验地址形状，不下载、不解码。
  */
 fun safeVoucherImage(value: String): String {
-    val trimmed = value.trim()
+    val trimmed = jsTrim(value)
     if (trimmed.isEmpty()) return ""
     if (ASSET_PATH.matches(trimmed)) return trimmed
-    val uri = parseUri(trimmed) ?: return ""
-    if (uri.scheme?.equals("https", ignoreCase = true) != true) return ""
+    val url = parseWhatwgUrl(trimmed) ?: return ""
     // JS URL 的 search / hash 对单独一个 `?` / `#` 也是空串，这里同样只拒绝非空值。
-    if (!uri.rawQuery.isNullOrEmpty() || !uri.rawFragment.isNullOrEmpty()) return ""
-    val host = uri.host?.lowercase(Locale.ROOT) ?: return ""
-    val port = uri.port
-    if (port != -1 && port != 443) return ""
-    val path = uri.rawPath ?: return ""
+    if (url.search.isNotEmpty() || url.hash.isNotEmpty()) return ""
+    if (url.port != null) return ""
+    val host = url.host
+    val path = url.path
     return when (host) {
         "agent2api.dev" -> if (WEBSITE_AD_PATH.matches(path)) trimmed else ""
         "cdn.agent2api.dev" -> if (CDN_AD_PATH.matches(path)) trimmed else ""
@@ -390,7 +392,7 @@ data class ClaimedRecordEnrichment(
  * - 空串字段不会清掉旧值。活动字段先 trim 再比较 / 写入。
  */
 fun enrichRecordFromCampaign(record: ClaimedRecord, campaign: VoucherCampaign): ClaimedRecordEnrichment {
-    val cid = campaign.id.trim()
+    val cid = voucherRustTrim(campaign.id)
     if (cid.isEmpty() || (record.campaignId.isNotEmpty() && record.campaignId != cid)) {
         return ClaimedRecordEnrichment(record, changed = false)
     }
@@ -401,37 +403,37 @@ fun enrichRecordFromCampaign(record: ClaimedRecord, campaign: VoucherCampaign): 
         changed = true
     }
     var nextSponsor = record.sponsorName
-    val sponsor = campaign.sponsorName.trim()
+    val sponsor = voucherRustTrim(campaign.sponsorName)
     if (sponsor.isNotEmpty() && nextSponsor != sponsor) {
         nextSponsor = sponsor
         changed = true
     }
     var nextHeadline = record.headline
-    val headline = campaign.headline.trim()
+    val headline = voucherRustTrim(campaign.headline)
     if (headline.isNotEmpty() && nextHeadline != headline) {
         nextHeadline = headline
         changed = true
     }
     var nextDescription = record.description
-    val description = campaign.description.trim()
+    val description = voucherRustTrim(campaign.description)
     if (description.isNotEmpty() && nextDescription != description) {
         nextDescription = description
         changed = true
     }
     var nextImageUrl = record.imageUrl
-    val imageUrl = campaign.imageUrl.trim()
+    val imageUrl = voucherRustTrim(campaign.imageUrl)
     if (imageUrl.isNotEmpty() && nextImageUrl != imageUrl) {
         nextImageUrl = imageUrl
         changed = true
     }
     var nextImageDarkUrl = record.imageDarkUrl
-    val imageDarkUrl = campaign.imageDarkUrl.trim()
+    val imageDarkUrl = voucherRustTrim(campaign.imageDarkUrl)
     if (imageDarkUrl.isNotEmpty() && nextImageDarkUrl != imageDarkUrl) {
         nextImageDarkUrl = imageDarkUrl
         changed = true
     }
     var nextInviteUrl = record.inviteUrl
-    val inviteUrl = campaign.inviteUrl.trim()
+    val inviteUrl = voucherRustTrim(campaign.inviteUrl)
     if (nextInviteUrl.isEmpty() && inviteUrl.isNotEmpty()) {
         nextInviteUrl = inviteUrl
         changed = true
@@ -460,9 +462,9 @@ fun enrichRecordFromCampaign(record: ClaimedRecord, campaign: VoucherCampaign): 
 fun parseClaimedRecord(campaignId: String, value: JsonElement): ClaimedRecord? {
     val obj = value as? JsonObject ?: return null
     val parsed = ClaimedRecord.fromJson(obj) ?: return null
-    val code = parsed.code.trim()
+    val code = voucherRustTrim(parsed.code)
     if (code.isEmpty()) return null
-    val nextCampaignId = if (parsed.campaignId.trim().isEmpty()) campaignId.trim() else parsed.campaignId
+    val nextCampaignId = if (voucherRustTrim(parsed.campaignId).isEmpty()) voucherRustTrim(campaignId) else parsed.campaignId
     return parsed.copy(code = code, campaignId = nextCampaignId)
 }
 
@@ -481,7 +483,9 @@ fun readClaimedHistoryFromMap(map: Map<String, JsonElement>): List<ClaimedRecord
 /** 从 KV 的原始 JSON 文本解析 `voucherClaimedMap`；空白 / 损坏 / 非对象一律当作空 map。 */
 fun parseVoucherClaimedMap(raw: String?): JsonObject {
     if (raw.isNullOrBlank()) return JsonObject(emptyMap())
-    return runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: JsonObject(emptyMap())
+    if (!isStrictSerdeJson(raw)) return JsonObject(emptyMap())
+    val parsed = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+    return if (parsed == null) JsonObject(emptyMap()) else sortedVoucherObject(parsed)
 }
 
 /** 直接从 KV 原始文本得到历史（官网超时 / 停投时仍可离线回看本机已领的码）。 */
@@ -499,11 +503,11 @@ fun upsertClaimedRecord(
 ): JsonObject {
     val out = LinkedHashMap<String, JsonElement>(map)
     out[campaignId] = record.toJson()
-    return JsonObject(out)
+    return sortedVoucherObject(out)
 }
 
 /** 序列化 `voucherClaimedMap` 供 KV 写入。 */
-fun encodeVoucherClaimedMap(map: Map<String, JsonElement>): String = JsonObject(map).toString()
+fun encodeVoucherClaimedMap(map: Map<String, JsonElement>): String = sortedVoucherObject(map).toString()
 
 /**
  * 处理一次官网领取成功后的本地合并（上游 `claim` 处理器里 `if claimed { ... }` 的纯部分）。
@@ -525,10 +529,10 @@ fun mergeClaimVoucher(
     nowMs: Long,
 ): ClaimedRecord? {
     if (data.bool("claimed") != true) return null
-    val code = data.str("code")?.trim().orEmpty()
-    val cid = (data.str("campaignId") ?: requestedCampaignId).trim()
+    val code = voucherRustTrim(data.str("code").orEmpty())
+    val cid = voucherRustTrim(data.str("campaignId") ?: requestedCampaignId)
     if (code.isEmpty() || cid.isEmpty()) return null
-    val inviteUrl = data.str("inviteUrl")?.trim().orEmpty()
+    val inviteUrl = voucherRustTrim(data.str("inviteUrl").orEmpty())
     val claimedAt = existing?.claimedAt?.takeIf { it > 0 } ?: nowMs
     val base = ClaimedRecord(
         campaignId = cid,
@@ -596,17 +600,12 @@ fun normalizeVoucherClientId(
     existing: String?,
     generate: () -> String = { generateVoucherClientId() },
 ): String {
-    val trimmed = existing?.trim().orEmpty()
+    val trimmed = voucherRustTrim(existing.orEmpty())
     if (trimmed.toByteArray(Charsets.UTF_8).size >= MIN_EXISTING_CLIENT_ID_BYTES) return trimmed
     return generate()
 }
 
 // ───────────────────────────── 内部工具 ─────────────────────────────
-
-private fun parseUri(value: String): URI? {
-    if (value.isEmpty()) return null
-    return runCatching { URI(value) }.getOrNull()
-}
 
 private fun JsonObject.stringOrEmpty(key: String): String =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
@@ -626,4 +625,437 @@ private fun compareUtf8(a: String, b: String): Int {
         if (x != y) return x - y
     }
     return left.size - right.size
+}
+
+/** serde_json 的 `i64` 反序列化：只接受十进制整数文本（`-0` 被解析成浮点，故拒绝）。 */
+private val STRICT_I64_PATTERN = Regex("-?(?:0|[1-9][0-9]*)")
+
+private fun strictI64OrNull(primitive: JsonPrimitive): Long? {
+    if (primitive.isString || primitive is JsonNull) return null
+    val content = primitive.content
+    if (content == "-0" || !STRICT_I64_PATTERN.matches(content)) return null
+    return content.toLongOrNull()
+}
+
+/** `serde_json::Map<String, Value>` 是 BTreeMap：解析、写回、序列化都按 UTF-8 字节序排 key。 */
+private fun sortedVoucherObject(map: Map<String, JsonElement>): JsonObject {
+    val sorted = LinkedHashMap<String, JsonElement>()
+    map.entries.sortedWith { a, b -> compareUtf8(a.key, b.key) }.forEach { sorted[it.key] = it.value }
+    return JsonObject(sorted)
+}
+
+/**
+ * Rust `str::trim` 的 Unicode White_Space 集合（与 Kotlin/JS 的 trim 都不同）：
+ * 去掉 U+0085、U+00A0 等，但保留 U+001C..U+001F；用于服务端侧移植的字段清洗。
+ */
+private fun isRustWhitespace(c: Char): Boolean {
+    val code = c.code
+    return code in 0x0009..0x000D || code == 0x0020 || code == 0x0085 || code == 0x00A0 ||
+        code == 0x1680 || code in 0x2000..0x200A || code == 0x2028 || code == 0x2029 ||
+        code == 0x202F || code == 0x205F || code == 0x3000
+}
+
+private fun voucherRustTrim(value: String): String {
+    var start = 0
+    var end = value.length
+    while (start < end && isRustWhitespace(value[start])) start++
+    while (end > start && isRustWhitespace(value[end - 1])) end--
+    return if (start == 0 && end == value.length) value else value.substring(start, end)
+}
+
+/**
+ * ECMAScript `String.prototype.trim`（WhiteSpace + LineTerminator）：
+ * 去掉 U+FEFF（BOM），但保留 U+001C..U+001F 与 U+0085；用于 `checkin-voucher.ts` 的视图层移植。
+ */
+private fun isJsWhitespace(c: Char): Boolean {
+    val code = c.code
+    return code == 0x0009 || code == 0x000A || code == 0x000B || code == 0x000C || code == 0x000D ||
+        code == 0x0020 || code == 0x00A0 || code == 0x1680 || code in 0x2000..0x200A ||
+        code == 0x2028 || code == 0x2029 || code == 0x202F || code == 0x205F || code == 0x3000 ||
+        code == 0xFEFF
+}
+
+private fun jsTrim(value: String): String {
+    var start = 0
+    var end = value.length
+    while (start < end && isJsWhitespace(value[start])) start++
+    while (end > start && isJsWhitespace(value[end - 1])) end--
+    return if (start == 0 && end == value.length) value else value.substring(start, end)
+}
+
+// ───────────────────────────── WHATWG URL（https 特殊协议子集） ─────────────────────────────
+
+private data class WhatwgUrl(
+    val username: String,
+    val password: String,
+    val host: String,
+    val port: Int?,
+    val path: String,
+    val search: String,
+    val hash: String,
+)
+
+private data class WhatwgAuthority(
+    val username: String,
+    val password: String,
+    val host: String,
+    val port: Int?,
+)
+
+/**
+ * 与浏览器 `new URL(value)` 对齐到安全判定 / origin+pathname 判定所需的程度：
+ * 首尾 C0+空格剥离、任意位置 tab/LF/CR 移除、https 特殊协议斜杠/反斜杠归一化、
+ * 百分号编码主机解码、IDN（至少保留 Unicode 标签接受）与全角点映射、端口范围、
+ * 点段路径归一化与空 search/hash 判定。
+ */
+private fun parseWhatwgUrl(value: String): WhatwgUrl? {
+    var text = trimWhatwgInput(value)
+    if (text.isEmpty()) return null
+    text = text.filterNot { it == '\t' || it == '\n' || it == '\r' }
+    val schemeEnd = text.indexOf(':')
+    if (schemeEnd <= 0 || !text.substring(0, schemeEnd).equals("https", ignoreCase = true)) return null
+    var rest = text.substring(schemeEnd + 1)
+    // 特殊协议在 authority 前可吞掉任意多个 '/' 或 '\\'（含 https:example.com、https:///example.com）。
+    while (rest.isNotEmpty() && (rest[0] == '/' || rest[0] == '\\')) rest = rest.substring(1)
+    val authorityEnd = rest.indexOfFirst { it == '/' || it == '\\' || it == '?' || it == '#' }
+    val authorityText = if (authorityEnd < 0) rest else rest.substring(0, authorityEnd)
+    val target = if (authorityEnd < 0) "" else rest.substring(authorityEnd)
+    val authority = parseWhatwgAuthority(authorityText) ?: return null
+    val (path, search, hash) = splitWhatwgTarget(target)
+    return WhatwgUrl(
+        username = authority.username,
+        password = authority.password,
+        host = authority.host,
+        port = authority.port,
+        path = normalizeWhatwgPath(path),
+        search = search,
+        hash = hash,
+    )
+}
+
+/** URL parser 开头的 C0 control or space 剥离（只剥首尾 C0 + ASCII 空格，不碰 U+00A0 等）。 */
+private fun trimWhatwgInput(value: String): String {
+    var start = 0
+    var end = value.length
+    while (start < end && value[start].code <= 0x20) start++
+    while (end > start && value[end - 1].code <= 0x20) end--
+    return if (start == 0 && end == value.length) value else value.substring(start, end)
+}
+
+private fun parseWhatwgAuthority(authority: String): WhatwgAuthority? {
+    if (authority.isEmpty()) return null
+    val at = authority.lastIndexOf('@')
+    val userInfo: String
+    val hostPort: String
+    if (at >= 0) {
+        userInfo = authority.substring(0, at)
+        hostPort = authority.substring(at + 1)
+    } else {
+        userInfo = ""
+        hostPort = authority
+    }
+    val userColon = userInfo.indexOf(':')
+    val username = if (userColon < 0) userInfo else userInfo.substring(0, userColon)
+    val password = if (userColon < 0) "" else userInfo.substring(userColon + 1)
+    if (hostPort.isEmpty()) return null
+
+    if (hostPort.startsWith("[")) {
+        val close = hostPort.indexOf(']')
+        if (close <= 1) return null
+        val inner = hostPort.substring(1, close)
+        if (!inner.contains(':')) return null
+        val tail = hostPort.substring(close + 1)
+        val port = when {
+            tail.isEmpty() -> null
+            tail.startsWith(":") -> {
+                val parsed = parseWhatwgPort(tail.substring(1))
+                if (parsed == -1) return null
+                parsed
+            }
+            else -> return null
+        }
+        return WhatwgAuthority(username, password, "[${inner.lowercase(Locale.ROOT)}]", port)
+    }
+
+    val colon = hostPort.lastIndexOf(':')
+    var hostRaw = hostPort
+    var portRaw = ""
+    if (colon >= 0) {
+        hostRaw = hostPort.substring(0, colon)
+        portRaw = hostPort.substring(colon + 1)
+    }
+    if (hostRaw.contains(':')) return null
+    val host = normalizeWhatwgHost(hostRaw) ?: return null
+    val port = if (colon >= 0) {
+        val parsed = parseWhatwgPort(portRaw)
+        if (parsed == -1) return null else parsed
+    } else {
+        null
+    }
+    return WhatwgAuthority(username, password, host, port)
+}
+
+/** 端口返回 -1 表示非法；空端口 / 默认 443 返回 null（URL 的 port 为空串）。 */
+private fun parseWhatwgPort(raw: String): Int? {
+    if (raw.isEmpty()) return null
+    if (raw.any { it !in '0'..'9' }) return -1
+    val port = raw.toIntOrNull() ?: return -1
+    if (port !in 0..65535) return -1
+    return if (port == 443) null else port
+}
+
+private fun normalizeWhatwgHost(rawHost: String): String? {
+    if (rawHost.isEmpty()) return null
+    val decoded = if (rawHost.contains('%')) decodeWhatwgPercentText(rawHost) else rawHost
+    val mapped = decoded
+        .replace('\u3002', '.')
+        .replace('\uFF0E', '.')
+        .replace('\uFF61', '.')
+    val host = mapped.lowercase(Locale.ROOT)
+    if (host.isEmpty()) return null
+    for (c in host) {
+        val code = c.code
+        if (code <= 0x20 || code == 0x7F) return null
+        if (c in "#/?@:[]\\^|<>%") return null
+    }
+    val core = host.removeSuffix(".")
+    if (core.isEmpty() || core.split('.').any { it.isEmpty() }) return null
+    return host
+}
+
+private fun decodeWhatwgPercentText(raw: String): String {
+    val bytes = ByteArrayOutputStream(raw.length)
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i]
+        if (c == '%' && i + 2 < raw.length) {
+            val hi = hexDigitValue(raw[i + 1])
+            val lo = hexDigitValue(raw[i + 2])
+            if (hi >= 0 && lo >= 0) {
+                bytes.write((hi shl 4) or lo)
+                i += 3
+                continue
+            }
+        }
+        bytes.write(c.toString().toByteArray(Charsets.UTF_8))
+        i++
+    }
+    return String(bytes.toByteArray(), Charsets.UTF_8)
+}
+
+private fun hexDigitValue(c: Char): Int = when (c) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + 10
+    in 'A'..'F' -> c - 'A' + 10
+    else -> -1
+}
+
+private fun splitWhatwgTarget(target: String): Triple<String, String, String> {
+    val first = target.indexOfFirst { it == '?' || it == '#' }
+    if (first < 0) return Triple(target, "", "")
+    val path = target.substring(0, first)
+    if (target[first] == '#') return Triple(path, "", target.substring(first + 1))
+    val queryStart = first + 1
+    val hashAt = target.indexOf('#', queryStart)
+    val search = if (hashAt < 0) target.substring(queryStart) else target.substring(queryStart, hashAt)
+    val hash = if (hashAt < 0) "" else target.substring(hashAt + 1)
+    return Triple(path, search, hash)
+}
+
+private fun normalizeWhatwgPath(raw: String): String {
+    val converted = if (raw.isEmpty()) "/" else raw.replace('\\', '/').let { if (it.startsWith('/')) it else "/$it" }
+    val segments = converted.split('/')
+    val out = ArrayList<String>(segments.size)
+    for ((index, segment) in segments.withIndex()) {
+        val lower = segment.lowercase(Locale.ROOT)
+        when {
+            lower == "." || lower == "%2e" -> if (index == segments.lastIndex) out.add("")
+            lower == ".." || lower == ".%2e" || lower == "%2e." || lower == "%2e%2e" -> {
+                if (out.isNotEmpty()) out.removeAt(out.lastIndex)
+                if (index == segments.lastIndex) out.add("")
+            }
+            else -> out.add(segment)
+        }
+    }
+    val joined = out.joinToString("/")
+    return if (joined.startsWith("/")) joined else "/$joined"
+}
+
+// ───────────────────────────── serde_json 严格文本校验 ─────────────────────────────
+
+/**
+ * `serde_json::from_str::<Value>` 对整段 KV 文本的严格性：RFC 8259 语法、无前导零 / 加号 /
+ * 裸小数、非有限数值拒绝、字符串控制字符与未配对代理项转义拒绝。任一兄弟节点不合法都会使
+ * 整张 map 被丢弃（与 kotlinx 的宽松容忍不同）。
+ */
+private fun isStrictSerdeJson(raw: String): Boolean = StrictSerdeJsonValidator(raw).validate()
+
+private class StrictSerdeJsonValidator(private val text: String) {
+    private var index = 0
+
+    fun validate(): Boolean {
+        skipWhitespace()
+        if (!parseValue()) return false
+        skipWhitespace()
+        return index == text.length
+    }
+
+    private fun skipWhitespace() {
+        while (index < text.length && text[index] in " \t\n\r") index++
+    }
+
+    private fun parseValue(): Boolean {
+        if (index >= text.length) return false
+        return when (text[index]) {
+            '{' -> parseObject()
+            '[' -> parseArray()
+            '"' -> parseString()
+            't' -> consumeLiteral("true")
+            'f' -> consumeLiteral("false")
+            'n' -> consumeLiteral("null")
+            else -> parseNumber()
+        }
+    }
+
+    private fun consumeLiteral(literal: String): Boolean {
+        if (!text.startsWith(literal, index)) return false
+        index += literal.length
+        return true
+    }
+
+    private fun parseObject(): Boolean {
+        index++
+        skipWhitespace()
+        if (index < text.length && text[index] == '}') {
+            index++
+            return true
+        }
+        while (true) {
+            skipWhitespace()
+            if (index >= text.length || text[index] != '"' || !parseString()) return false
+            skipWhitespace()
+            if (index >= text.length || text[index] != ':') return false
+            index++
+            skipWhitespace()
+            if (!parseValue()) return false
+            skipWhitespace()
+            if (index >= text.length) return false
+            when (text[index]) {
+                ',' -> index++
+                '}' -> {
+                    index++
+                    return true
+                }
+                else -> return false
+            }
+        }
+    }
+
+    private fun parseArray(): Boolean {
+        index++
+        skipWhitespace()
+        if (index < text.length && text[index] == ']') {
+            index++
+            return true
+        }
+        while (true) {
+            skipWhitespace()
+            if (!parseValue()) return false
+            skipWhitespace()
+            if (index >= text.length) return false
+            when (text[index]) {
+                ',' -> index++
+                ']' -> {
+                    index++
+                    return true
+                }
+                else -> return false
+            }
+        }
+    }
+
+    private fun parseString(): Boolean {
+        index++ // opening quote
+        while (index < text.length) {
+            val c = text[index]
+            when {
+                c == '"' -> {
+                    index++
+                    return true
+                }
+                c.code < 0x20 -> return false
+                c == '\\' -> {
+                    index++
+                    if (index >= text.length) return false
+                    when (text[index]) {
+                        '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> index++
+                        'u' -> {
+                            val high = parseHex4(index + 1) ?: return false
+                            index += 5
+                            if (high in 0xD800..0xDBFF) {
+                                if (index + 6 > text.length || text[index] != '\\' || text[index + 1] != 'u') return false
+                                val low = parseHex4(index + 2) ?: return false
+                                if (low !in 0xDC00..0xDFFF) return false
+                                index += 6
+                            } else if (high in 0xDC00..0xDFFF) {
+                                return false
+                            }
+                        }
+                        else -> return false
+                    }
+                }
+                else -> index++
+            }
+        }
+        return false
+    }
+
+    private fun parseNumber(): Boolean {
+        val start = index
+        if (index < text.length && text[index] == '-') index++
+        if (index >= text.length) return false
+        when (text[index]) {
+            '0' -> {
+                index++
+                if (index < text.length && text[index] in '0'..'9') return false
+            }
+            in '1'..'9' -> {
+                index++
+                while (index < text.length && text[index] in '0'..'9') index++
+            }
+            else -> return false
+        }
+        var integerOnly = true
+        if (index < text.length && text[index] == '.') {
+            integerOnly = false
+            index++
+            val digitsStart = index
+            while (index < text.length && text[index] in '0'..'9') index++
+            if (index == digitsStart) return false
+        }
+        if (index < text.length && (text[index] == 'e' || text[index] == 'E')) {
+            integerOnly = false
+            index++
+            if (index < text.length && (text[index] == '+' || text[index] == '-')) index++
+            val digitsStart = index
+            while (index < text.length && text[index] in '0'..'9') index++
+            if (index == digitsStart) return false
+        }
+        val token = text.substring(start, index)
+        if (integerOnly && token.toLongOrNull() != null) return true
+        val asDouble = token.toDoubleOrNull()
+        return asDouble != null && asDouble.isFinite()
+    }
+
+    private fun parseHex4(at: Int): Int? {
+        if (at + 4 > text.length) return null
+        var value = 0
+        for (i in 0 until 4) {
+            val digit = hexDigitValue(text[at + i])
+            if (digit < 0) return null
+            value = (value shl 4) or digit
+        }
+        return value
+    }
+
 }
