@@ -25,7 +25,9 @@ fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.content?.
 
 fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
 
-fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.booleanOrNull
+/** 严格布尔：serde_json `Value::as_bool` 不接受字符串 "true"/"false" 或数字。 */
+fun JsonObject.bool(key: String): Boolean? =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }?.booleanOrNull
 
 fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 
