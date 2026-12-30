@@ -4,12 +4,18 @@ import androidx.room.withTransaction
 import com.agent2api.core.AccountRecord
 import com.agent2api.core.AccountStore
 import com.agent2api.core.GatewayJson
+import com.agent2api.core.KeyBatchDraft
+import com.agent2api.core.KeyBatchExecutionPlan
+import com.agent2api.core.KeyListModes
+import com.agent2api.core.KeyScopeEntry
+import com.agent2api.core.ListMode
 import com.agent2api.core.ModelBinding
 import com.agent2api.core.ModelCatalog
 import com.agent2api.core.ModelCatalogProvider
 import com.agent2api.core.ProviderConfigStore
 import com.agent2api.core.RequestStat
 import com.agent2api.core.StatsRecorder
+import com.agent2api.core.buildKeyBatchExecutionPlan
 import com.agent2api.data.secret.SecretBox
 import com.agent2api.data.secret.SecretDecryptException
 import com.agent2api.data.secret.SecretScope
@@ -30,6 +36,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.security.SecureRandom
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
@@ -117,11 +125,22 @@ class GatewayStorage(
         val apiKeys = db.apiKeys().all().mapNotNull { row ->
             try {
                 val key = String(secrets.open(SecretScope.GATEWAY_API_KEY, row.keyCipher), Charsets.UTF_8)
+                val scope = KeyManagementMapping.entryOf(row)
                 ApiKeyRecord(
                     id = row.id,
                     name = row.name,
                     key = key,
-                    scopeModels = row.scopeModelsJson?.let(::parseStringArray),
+                    scopeModels = legacyScopeModels(scope),
+                    allowedProviders = scope.allowedProviders,
+                    providerListMode = scope.listModes.providers,
+                    allowedAccounts = scope.allowedAccounts,
+                    accountListMode = scope.listModes.accounts,
+                    allowedRoutingGroups = scope.allowedRoutingGroups,
+                    routingGroupListMode = scope.listModes.routingGroups,
+                    allowedModels = scope.allowedModels,
+                    modelListMode = scope.listModes.models,
+                    maxConcurrent = scope.maxConcurrent,
+                    usageLimit = scope.usageLimit,
                     enabled = row.enabled,
                     expiresAt = row.expiresAt,
                 )
@@ -430,15 +449,80 @@ class GatewayStorage(
             dao.update(
                 current.copy(
                     name = name,
-                    scopeModelsJson = scopeModels?.let {
-                        GatewayJson.encodeToString(JsonArray.serializer(), JsonArray(it.map(::JsonPrimitive)))
+                    scopeModelsJson = when {
+                        scopeModels == null -> null
+                        scopeModels.isEmpty() -> "[]"
+                        else -> GatewayJson.encodeToString(JsonArray.serializer(), JsonArray(scopeModels.map(::JsonPrimitive)))
                     },
+                    modelsMode = if (scopeModels != null && scopeModels.isEmpty()) "deny" else "allow",
                     expiresAt = expiresAt,
                 ),
             )
         }
         refresh()
     }
+
+    /** 把 Key 的共享字段映射为批量编辑的纯输入。 */
+    fun keyScopeEntry(record: ApiKeyRecord): KeyScopeEntry = KeyScopeEntry(
+        id = record.id.toString(),
+        name = record.name,
+        enabled = record.enabled,
+        expiresAt = record.expiresAt,
+        allowedProviders = record.allowedProviders,
+        allowedAccounts = record.allowedAccounts,
+        allowedRoutingGroups = record.allowedRoutingGroups,
+        allowedModels = record.allowedModels,
+        listModes = KeyListModes(
+            providers = record.providerListMode,
+            accounts = record.accountListMode,
+            routingGroups = record.routingGroupListMode,
+            models = record.modelListMode,
+        ),
+        usageLimit = record.usageLimit,
+        maxConcurrent = record.maxConcurrent,
+    )
+
+    /**
+     * 执行一次批量编辑。计划在内存中先整单校验；通过后单事务写库，避免部分成功。
+     */
+    suspend fun applyKeyBatch(
+        targets: List<ApiKeyRecord>,
+        draft: KeyBatchDraft,
+        nowMs: Long = System.currentTimeMillis(),
+    ): KeyBatchExecutionPlan {
+        val plan = buildKeyBatchExecutionPlan(targets.map(::keyScopeEntry), draft, nowMs)
+        if (plan !is KeyBatchExecutionPlan.Ready) return plan
+
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                plan.operations.forEach { operation ->
+                    val id = operation.entry.id.toLongOrNull() ?: return@forEach
+                    val row = db.apiKeys().byId(id) ?: return@forEach
+                    db.apiKeys().update(KeyManagementMapping.applyEntry(row, operation.patch.applyTo(operation.entry)))
+                }
+            }
+        }
+        refresh()
+        return plan
+    }
+
+    /** 今日各 Key 的 token/请求量；按本地自然日切分。 */
+    suspend fun apiKeyTodayUsage(
+        ids: Collection<Long>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Map<Long, KeyTodayUsage> {
+        if (ids.isEmpty()) return emptyMap()
+        val zone = ZoneId.systemDefault()
+        val today = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        val start = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        return withContext(Dispatchers.IO) {
+            ids.distinct().associateWith { id -> db.requestLogs().todayUsage(id, start, end) }
+        }
+    }
+
+    private fun legacyScopeModels(scope: KeyScopeEntry): List<String>? =
+        if (scope.listModes.models == ListMode.Deny) null else scope.allowedModels.ifEmpty { null }
 
     suspend fun setApiKeyEnabled(id: Long, enabled: Boolean) {
         withContext(Dispatchers.IO) { db.apiKeys().setEnabled(id, enabled) }
