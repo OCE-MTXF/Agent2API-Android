@@ -9,6 +9,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -58,7 +59,7 @@ class AutoCheckinStateRulesTest {
         val legacy = autoCheckin(
             "enabled" to JsonPrimitive(true),
             "time" to JsonPrimitive("08:30"),
-            "providers" to buildJsonArray { add("codearts") },
+            "providers" to buildJsonArray { add(JsonPrimitive("codearts")) },
             "providerTimes" to buildJsonObject { put("qoder", "10:01") },
             "retryGapMinutes" to JsonPrimitive(0),
             "retryLimit" to JsonPrimitive(0),
@@ -151,7 +152,9 @@ class AutoCheckinStateRulesTest {
         assertEquals("00:01", schedule.time)
         assertEquals("00:10", schedule.timeEnd)
         assertEquals(listOf("qoder", "qoder-intl", "codearts"), schedule.providers)
-        assertTrue(schedule.providerTimes.isEmpty())
+        // Upstream `normalize_overrides_with`: a non-string value is kept as ""
+        // (the same marker as an explicit blank override), not dropped.
+        assertEquals(mapOf("qoder" to ""), schedule.providerTimes)
         assertEquals(CHECKIN_SCHEDULES_DEFAULT_RETRY_TIME, schedule.retryTime)
         assertEquals(10L, schedule.retryGapMinutes)
         assertEquals(0L, schedule.retryLimit)
@@ -182,11 +185,15 @@ class AutoCheckinStateRulesTest {
         assertEquals("09:00", primitive(json, "time"))
         assertEquals("09:20", primitive(json, "timeEnd"))
         assertEquals("10:30", primitive(json, "retryTime"))
-        assertEquals(15L, (json["retryGapMinutes"] as JsonPrimitive).long)
-        assertEquals(5L, (json["retryLimit"] as JsonPrimitive).long)
+        assertEquals(15L, (json["retryGapMinutes"] as JsonPrimitive).content.toLong())
+        assertEquals(5L, (json["retryLimit"] as JsonPrimitive).content.toLong())
         assertEquals("2026-12-29", primitive(json, "lastFiredDate"))
         assertEquals(
-            buildJsonArray { add("qoder"); add("qoder-intl"); add("codearts") },
+            buildJsonArray {
+                add(JsonPrimitive("qoder"))
+                add(JsonPrimitive("qoder-intl"))
+                add(JsonPrimitive("codearts"))
+            },
             json["providers"],
         )
         assertEquals(buildJsonObject { put("qoder", "10:01") }, json["providerTimes"])
@@ -323,3 +330,4 @@ class AutoCheckinStateRulesTest {
 
     private fun primitive(obj: JsonObject, key: String): String =
         (obj[key] as JsonPrimitive).content
+}
