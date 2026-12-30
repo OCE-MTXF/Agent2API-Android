@@ -110,36 +110,57 @@ internal class MultipartBody(val parts: List<Part>) {
          * name / filename。
          */
         private fun headerParam(headerValue: String, param: String): String? {
-            var index = headerValue.indexOf(';')
+            // 参数只在所属的头部行内扫描：Ktor 的 multipart 分段会写多行头部
+            // （Content-Disposition / Content-Type / Content-Length），未加引号的
+            // 参数值（如 `name=model`）必须在行尾结束，否则会吞掉下一行头部。
+            var lineStart = 0
+            while (lineStart <= headerValue.length) {
+                val breakAt = headerValue.indexOfAny(charArrayOf('\r', '\n'), lineStart)
+                val lineEnd = if (breakAt < 0) headerValue.length else breakAt
+                paramInLine(headerValue.substring(lineStart, lineEnd), param)?.let { return it }
+                if (lineEnd >= headerValue.length) return null
+                lineStart = lineEnd + 1
+                if (lineStart < headerValue.length && headerValue[lineStart - 1] == '\r' &&
+                    headerValue[lineStart] == '\n'
+                ) {
+                    lineStart++
+                }
+            }
+            return null
+        }
+
+        /** 在单行头部内读取分号分隔的参数；引号内的分号不参与切分。 */
+        private fun paramInLine(line: String, param: String): String? {
+            var index = line.indexOf(';')
             while (index >= 0) {
                 var i = index + 1
-                while (i < headerValue.length && headerValue[i].isWhitespace()) i++
-                val eq = headerValue.indexOf('=', i)
+                while (i < line.length && line[i].isWhitespace()) i++
+                val eq = line.indexOf('=', i)
                 if (eq < 0) return null
-                val key = headerValue.substring(i, eq).trim()
+                val key = line.substring(i, eq).trim()
                 var j = eq + 1
-                while (j < headerValue.length && headerValue[j].isWhitespace()) j++
+                while (j < line.length && line[j].isWhitespace()) j++
 
                 val value: String
                 val nextSemicolon: Int
-                if (j < headerValue.length && headerValue[j] == '"') {
+                if (j < line.length && line[j] == '"') {
                     val sb = StringBuilder()
                     var k = j + 1
-                    while (k < headerValue.length && headerValue[k] != '"') {
-                        if (headerValue[k] == '\\' && k + 1 < headerValue.length) {
-                            sb.append(headerValue[k + 1])
+                    while (k < line.length && line[k] != '"') {
+                        if (line[k] == '\\' && k + 1 < line.length) {
+                            sb.append(line[k + 1])
                             k += 2
                         } else {
-                            sb.append(headerValue[k])
+                            sb.append(line[k])
                             k++
                         }
                     }
                     value = sb.toString()
-                    nextSemicolon = if (k < headerValue.length) headerValue.indexOf(';', k + 1) else -1
+                    nextSemicolon = if (k < line.length) line.indexOf(';', k + 1) else -1
                 } else {
-                    val next = headerValue.indexOf(';', j)
-                    val end = if (next < 0) headerValue.length else next
-                    value = headerValue.substring(j, end).trim()
+                    val next = line.indexOf(';', j)
+                    val end = if (next < 0) line.length else next
+                    value = line.substring(j, end).trim()
                     nextSemicolon = next
                 }
                 if (key.equals(param, ignoreCase = true)) return value.takeIf { it.isNotEmpty() }
