@@ -3,7 +3,9 @@ package com.agent2api.http
 import com.agent2api.core.AccountSelector
 import com.agent2api.core.AccountErrorSemantics
 import com.agent2api.core.GatewayError
+import com.agent2api.core.GatewayJson
 import com.agent2api.core.ResolvedModel
+import com.agent2api.core.str
 import com.agent2api.provider.ProviderAdapter
 import com.agent2api.provider.ProviderConfig
 import com.agent2api.provider.ProviderContext
@@ -69,7 +71,8 @@ internal class PassthroughForwarder(
             while (true) {
                 val candidate = selector.candidates(target.provider, target.upstreamModel, excluded, nowMs).firstOrNull()
                 if (candidate == null) {
-                    lastExhausted = pipeline.exhaustedError(target.provider, attempted = attempted, nowMs = nowMs)
+                    lastExhausted = attemptError
+                        ?: pipeline.exhaustedError(target.provider, attempted = attempted, nowMs = nowMs)
                     break
                 }
 
@@ -96,15 +99,19 @@ internal class PassthroughForwarder(
                 } catch (upstream: UpstreamException) {
                     val classified = adapter.classifyError(upstream.status, upstream.body, upstream.headers)
                     val message = classified.messageOf()
+                        ?: providerErrorMessage(upstream.body)
                         ?: upstream.message?.takeIf { it.isNotBlank() }
                         ?: "upstream error (${upstream.status})"
                     attemptError = GatewayError(
                         status = upstream.status,
                         message = message,
-                        retryAfterSeconds = upstream.retryAfterSeconds,
-                        upstreamCode = classified.upstreamCode(),
+                        code = upstream.code,
+                        retryAfterSeconds = upstream.retryAfterSeconds ?: classified.retryAfter(),
+                        upstreamCode = classified.upstreamCode() ?: upstream.upstreamCode,
+                        resetAt = upstream.resetAt ?: classified.resetAtForRetry(),
                         accountSemantic = upstream.accountSemantic
                             ?: AccountErrorSemantics.fromErrorBody(upstream.body),
+                        credentialScope = upstream.credentialScope,
                     )
                     when (classified) {
                         is UpstreamErrorClass.QuotaLimited -> {
@@ -153,5 +160,17 @@ internal class PassthroughForwarder(
         is UpstreamErrorClass.ContentBlocked -> upstreamCode
         is UpstreamErrorClass.Fatal -> upstreamCode
         is UpstreamErrorClass.TokenExpired -> null
+    }
+
+    private fun UpstreamErrorClass.resetAtForRetry(): Long? = (this as? UpstreamErrorClass.QuotaLimited)?.resetAt
+
+    private fun UpstreamErrorClass.retryAfter(): Long? =
+        (this as? UpstreamErrorClass.QuotaLimited)?.retryAfterSeconds
+
+    /** 上游错误体里的 message 优先于 [UpstreamException.message] 的原始转储，与 [GatewayPipeline] 保持一致。 */
+    private fun providerErrorMessage(body: String): String? {
+        val root = runCatching { GatewayJson.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+        val error = root["error"] as? JsonObject ?: root
+        return error.str("message")
     }
 }
