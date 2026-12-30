@@ -5,6 +5,8 @@ import com.agent2api.core.ModelCatalog
 import com.agent2api.core.StatsRecorder
 import com.agent2api.core.AccountStore
 import com.agent2api.core.CooldownStore
+import com.agent2api.core.KeyUsageLimit
+import com.agent2api.core.ListMode
 import com.agent2api.core.ModelCatalogProvider
 import com.agent2api.core.ProviderConfigStore
 import com.agent2api.provider.DefaultProviderRegistry
@@ -18,6 +20,16 @@ data class ApiKeyRecord(
     val key: String,
     /** null = 不限模型；空列表 = 什么都不许；非空 = 白名单。 */
     val scopeModels: List<String>? = null,
+    val allowedProviders: List<String> = emptyList(),
+    val providerListMode: ListMode = ListMode.Allow,
+    val allowedAccounts: List<String> = emptyList(),
+    val accountListMode: ListMode = ListMode.Allow,
+    val allowedRoutingGroups: List<String> = emptyList(),
+    val routingGroupListMode: ListMode = ListMode.Allow,
+    val allowedModels: List<String> = emptyList(),
+    val modelListMode: ListMode = ListMode.Allow,
+    val maxConcurrent: Int? = null,
+    val usageLimit: KeyUsageLimit? = null,
     val enabled: Boolean = true,
     /** 过期时刻（毫秒时间戳）；null = 永不过期。 */
     val expiresAt: Long? = null,
