@@ -394,6 +394,14 @@ open class UpstreamException(
     message: String = "upstream error ($status): ${body.take(500)}",
     /** 插件在上游错误对象里显式声明的账户语义；普通 HTTP 上游通常为空。 */
     val accountSemantic: AccountErrorSemantic? = null,
+    /** 插件控制面声明的额度恢复时刻（Unix 毫秒）；用于冷却与 `reset_at` 透传。 */
+    val resetAt: Long? = null,
+    /** 插件控制面声明的上游业务码；用于 `upstream_code` 透传与额度分类。 */
+    val upstreamCode: Long? = null,
+    /** 插件控制面声明的凭据作用域；只透传给客户端，不触发宿主凭据操作。 */
+    val credentialScope: String? = null,
+    /** 插件控制面声明的业务错误码；用于 `GatewayError.code` 透传。 */
+    val code: String? = null,
 ) : Exception(message)
 
 /**
