@@ -538,9 +538,9 @@ class AccountTransferTest {
         assertEquals(s("keep"), record["customFlag"])
         assertEquals(s("OldUA"), record["userAgent"])
         assertEquals(s("cn"), record["edition"])
-        // Upstream merges normalized fields into the local record; rateLimits is not
-        // exported/normalized, so the local runtime value survives the update.
-        assertEquals(o("x" to s("y")), record["rateLimits"])
+        // `normalizeImported` returns only normalized fields; the caller
+        // (importAccounts) merges them into the local record and preserves runtime fields.
+        assertFalse(record.containsKey("rateLimits"))
         assertFalse(record.containsKey("id"))
         assertFalse(record.containsKey("priority"))
     }
@@ -1066,7 +1066,8 @@ class AccountTransferTest {
         assertEquals(n(7), record["priority"])
         assertEquals(n(5), record["addedAt"])
         assertEquals(n(2000), record["updatedAt"])
-        assertFalse(record.containsKey("rateLimits"))
+        // Local runtime fields survive the merge (upstream merge keeps existing record fields).
+        assertEquals(o("x" to s("y")), record["rateLimits"])
     }
 
     @Test
