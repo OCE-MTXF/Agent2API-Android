@@ -10,6 +10,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.JsonArray
@@ -81,6 +82,51 @@ class ImageEditEndpointsTest {
 
         assertEquals(HttpStatusCode.BadRequest, response.status)
         assertTrue(response.bodyAsText().contains("prompt 必须是非空字符串"))
+    }
+
+    /**
+     * 回归：真实客户端（Ktor / OkHttp）会发送大小写混合的 boundary，并在每个分段里写
+     * 多行头部、`name` 参数不加引号（`form-data; name=model` + `Content-Length`）。
+     * boundary 参数区分大小写（RFC 2046），未加引号的参数值只能到行尾结束。
+     */
+    @Test
+    fun multipartAcceptsMixedCaseBoundaryAndMultilinePartHeaders() = testApplication {
+        val provider = FakeProvider()
+        application { gatewayModule(testDeps(provider = provider), ServerConfig()) }
+        val boundary = "MiXeD-Boundary-A1b2C3"
+        val body = buildString {
+            append("--$boundary\r\n")
+            append("Content-Disposition: form-data; name=model\r\n")
+            append("Content-Length: 8\r\n\r\n")
+            append("gpt-test\r\n")
+            append("--$boundary\r\n")
+            append("Content-Disposition: form-data; name=prompt\r\n\r\n")
+            // 正文以 ISO-8859-1 逐字节承载：先把 UTF-8 字节映射成同值字符，端点再按 UTF-8 解码。
+            append(String("猫".toByteArray(Charsets.UTF_8), Charsets.ISO_8859_1))
+            append("\r\n")
+            append("--$boundary\r\n")
+            append("Content-Disposition: form-data; name=image; filename=a.png\r\n")
+            append("Content-Type: image/png\r\n")
+            append("Content-Length: 33\r\n\r\n")
+            append(String(pngBytes(1, 1), Charsets.ISO_8859_1))
+            append("\r\n--$boundary--\r\n")
+        }
+
+        val response = client.post("/v1/images/edits") {
+            header("x-api-key", "sk-test")
+            setBody(
+                ByteArrayContent(
+                    body.toByteArray(Charsets.ISO_8859_1),
+                    ContentType.parse("multipart/form-data; boundary=$boundary"),
+                ),
+            )
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        val payload = provider.lastImageEditPayload!!
+        assertEquals("猫", (payload["prompt"] as JsonPrimitive).content)
+        val url = (((payload["images"] as JsonArray)[0] as JsonObject)["image_url"] as JsonPrimitive).content
+        assertTrue(url.startsWith("data:image/png;base64,"))
     }
 
     @Test
