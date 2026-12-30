@@ -59,7 +59,7 @@ class G8BackupSecretBackupServiceTest {
         )
         val plan = planAccountImport(accounts, existing = listOf("openai-compat\u0000主账号" to 2))
 
-        assertEquals(1, plan.skipped)
+        assertEquals(2, plan.skipped) // 命中已存在 + 同批重复，两条都计入 skipped
         assertEquals(1, plan.toAdd.size)
         assertEquals("anthropic", plan.toAdd[0].name)
         assertEquals(0, plan.toAdd[0].priority)
