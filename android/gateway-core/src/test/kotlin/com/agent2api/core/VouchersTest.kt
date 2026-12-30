@@ -240,7 +240,8 @@ class VouchersTest {
         assertFalse(isSafeVoucherHttps("data:text/html,hi"))
         assertFalse(isSafeVoucherHttps("/relative/path"))
         assertFalse(isSafeVoucherHttps("https://"))
-        assertFalse(isSafeVoucherHttps("https:///path"))
+        // Node v24 / WHATWG: new URL("https:///path") normalizes to https://path/ (valid, no credentials).
+        assertTrue(isSafeVoucherHttps("https:///path"))
         assertFalse(isSafeVoucherHttps("https://user:pass@agent2api.dev/invite"))
         assertFalse(isSafeVoucherHttps("https://user@agent2api.dev/invite"))
     }
