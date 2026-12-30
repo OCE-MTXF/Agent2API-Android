@@ -139,7 +139,7 @@ fun autoCheckinEncodeSchedule(schedule: CheckinSchedule): JsonObject = buildJson
     put("time", schedule.time)
     put("timeEnd", schedule.timeEnd)
     put("accountPlan", accountPlanToJson(schedule.accountPlan))
-    put("providers", buildJsonArray { schedule.providers.forEach { add(it) } })
+    put("providers", buildJsonArray { schedule.providers.forEach { add(JsonPrimitive(it)) } })
     put("providerTimes", encodeStringMap(schedule.providerTimes))
     put("retryTime", schedule.retryTime)
     put("retryGapMinutes", schedule.retryGapMinutes)
