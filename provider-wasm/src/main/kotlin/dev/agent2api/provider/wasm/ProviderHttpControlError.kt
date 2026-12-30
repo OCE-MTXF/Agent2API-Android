@@ -55,6 +55,15 @@ data class ProviderHttpControlError(
             "api", "credential", "refresh", "token", "model", "request", "usage", "none", "unknown",
         )
 
+        /** 宿主的 `reset_at` 范围过滤；非法的原始值必须静默丢弃，不能参与时间运算。 */
+        fun sanitizeResetAt(value: Long?): Long? = value?.takeIf { it in 0L..MAX_CHRONO_RESET_MS }
+
+        /** 宿主的 `credential_scope` 白名单过滤（大小写敏感）。 */
+        fun sanitizeCredentialScope(value: String?): String? = value?.takeIf { it in CREDENTIAL_SCOPES }
+
+        /** 与上游一致的秒级向上取整；已过期的有效 `reset_at` 返回 0。 */
+        fun retryAfterSeconds(resetAt: Long, nowMs: Long): Long = secondsUntil(resetAt, nowMs)
+
         private class InvalidMetadata : Exception()
 
         private fun invalid(): Nothing = throw InvalidMetadata()
@@ -99,8 +108,8 @@ data class ProviderHttpControlError(
             val status = statusRaw
             if (status !in 400..599) return null
 
-            val resetAt = resetAtRaw?.takeIf { it in 0L..MAX_CHRONO_RESET_MS }
-            val credentialScope = credentialScopeRaw?.takeIf { it in CREDENTIAL_SCOPES }
+            val resetAt = sanitizeResetAt(resetAtRaw)
+            val credentialScope = sanitizeCredentialScope(credentialScopeRaw)
             val accountSemantic = accountSemanticRaw?.let(AccountErrorSemantic::parse)
             val retryAfterSeconds = resetAt?.let { secondsUntil(it, nowMs) }
                 ?: retryAfterRaw?.let { retryFromSeconds(it, nowMs) }
