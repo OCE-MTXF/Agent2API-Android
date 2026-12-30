@@ -170,8 +170,8 @@ class WasmPluginProtocolWiringTest {
         section(
             2,
             vec(
-                concat(str("agent2api"), u8(0x00), u8(0x02)),
-                concat(str("read"), u8(0x00), u8(0x02)),
+                concat(str("agent2api"), str("call"), u8(0x00), u8(0x02)),
+                concat(str("agent2api"), str("read"), u8(0x00), u8(0x02)),
             ),
         )
         // 定义函数 0..3（全局索引 2..5）：abi=() -> i32，alloc=(i32)->i32，call=(i32,i32)->i64，
