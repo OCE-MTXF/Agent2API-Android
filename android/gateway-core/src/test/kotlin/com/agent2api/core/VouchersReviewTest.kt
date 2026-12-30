@@ -899,7 +899,6 @@ class VouchersReviewTest {
     //    currently FAILS. Ignored so the shared suite stays green until fixed.
     // ═════════════════════════════════════════════════════════════════════
 
-    @Ignore("BUG-1: claimedAt accepts serde-invalid numeric forms (1e3, 01, -0, 1e-999)")
     @Test
     fun bug01_claimedAtExponentAndLeadingZeroShouldBeRejectedLikeSerde() {
         // serde_json de.rs: leading-zero -> InvalidNumber; exponent/decimal -> F64 and
@@ -910,7 +909,6 @@ class VouchersReviewTest {
         }
     }
 
-    @Ignore("BUG-1: u64-overflow claimedAt silently becomes 0 via kotlinx longOrNull")
     @Test
     fun bug02_claimedAtU64OverflowMustNotBecomeZero() {
         // 2^64 is parsed by Rust as f64 (overflow -> F64) and rejected for i64.
@@ -918,7 +916,6 @@ class VouchersReviewTest {
         assertNull("serde_json rejects out-of-i64-range integers", ClaimedRecord.fromJson(obj))
     }
 
-    @Ignore("BUG-2: string-typed claimed boolean ('true') is treated as true and persisted")
     @Test
     fun bug03_stringTypedClaimedBooleanMustNotPersist() {
         // vouchers.rs:366 `data.get("claimed").and_then(|v| v.as_bool()).unwrap_or(false)`
@@ -927,7 +924,6 @@ class VouchersReviewTest {
         assertNull(mergeClaimVoucher("cid", data, null, null, 1L))
     }
 
-    @Ignore("BUG-3: KV map accepts non-JSON numbers / out-of-range / lone-surrogate escapes that make serde_json drop the whole map")
     @Test
     fun bug04_mapParseShouldRejectWholeTextLikeSerdeJson() {
         val badSiblings = listOf(
@@ -947,7 +943,6 @@ class VouchersReviewTest {
         }
     }
 
-    @Ignore("BUG-4: IDN https hosts are rejected by java.net.URI, accepted by WHATWG new URL")
     @Test
     fun bug05_safeHttpsShouldAcceptIdnHostsLikeWhatwgUrl() {
         // checkin-voucher.ts:150-157: new URL("https://例子.测试/x") succeeds, protocol https, no userinfo.
@@ -955,7 +950,6 @@ class VouchersReviewTest {
         assertTrue(isSafeVoucherHttps("https://bücher.example/x"))
     }
 
-    @Ignore("BUG-4: WHATWG special-scheme normalization (missing slashes, backslashes, spaces, tabs, % escapes) is not reproduced")
     @Test
     fun bug06_safeHttpsShouldAcceptWhatwgNormalizedUrls() {
         // new URL normalizes these to a valid https://host/... URL without userinfo.
@@ -973,31 +967,28 @@ class VouchersReviewTest {
         }
     }
 
-    @Ignore("BUG-4: trim set differs - Kotlin trims Unicode spaces WHATWG rejects, and misses C0 controls WHATWG strips")
     @Test
     fun bug07_safeHttpsTrimSetShouldMatchWhatwg() {
         // WHATWG strips only leading/trailing C0 controls and ASCII space (and tabs/newlines anywhere).
+        // Node v24 probe: new URL("\u001Chttps://example.com/x") is accepted (C0 includes U+001C).
         assertFalse("U+00A0 is not stripped by new URL", isSafeVoucherHttps("\u00A0https://example.com/x"))
         assertFalse("U+2003 is not stripped by new URL", isSafeVoucherHttps("\u2003https://example.com/x"))
-        assertFalse("U+001C is not stripped by new URL", isSafeVoucherHttps("\u001Chttps://example.com/x"))
+        assertTrue("C0 U+001C IS stripped by new URL", isSafeVoucherHttps("\u001Chttps://example.com/x"))
         assertTrue("C0 U+0001 IS stripped by new URL", isSafeVoucherHttps("\u0001https://example.com/x\u0002"))
     }
 
-    @Ignore("BUG-4: out-of-range port URL accepted by Kotlin but new URL throws (invalid URL)")
     @Test
     fun bug08_safeHttpsShouldRejectOutOfRangePortLikeWhatwgUrl() {
         assertFalse(isSafeVoucherHttps("https://example.com:99999/x"))
         assertFalse(isSafeVoucherHttps("https://[::1]:99999/x"))
     }
 
-    @Ignore("BUG-4: 'https://:@host' has empty username+password in WHATWG (safe), Kotlin rejects rawUserInfo ':'")
     @Test
     fun bug09_safeHttpsShouldAcceptEmptyUserinfoColonLikeWhatwg() {
         // new URL("https://:@example.com/x") -> username "", password "" -> safe per TS.
         assertTrue(isSafeVoucherHttps("https://:@example.com/x"))
     }
 
-    @Ignore("BUG-5: safeVoucherImage lacks WHATWG dot-segment/backslash/tab/BOM normalization")
     @Test
     fun bug10_safeVoucherImageShouldNormalizeLikeWhatwgUrl() {
         // TS returns the trimmed original string whenever new URL(...).pathname matches.
@@ -1019,7 +1010,6 @@ class VouchersReviewTest {
         )
     }
 
-    @Ignore("BUG-6: serde_json Map is BTreeMap here (no preserve_order); Kotlin uses insertion order")
     @Test
     fun bug11_kvMapSerializationShouldSortKeysLikeSerdeJsonBTreeMap() {
         val parsed = parseVoucherClaimedMap(
@@ -1031,7 +1021,6 @@ class VouchersReviewTest {
         assertEquals("BTreeMap keeps keys sorted", listOf("a", "aa", "b"), appended.keys.toList())
     }
 
-    @Ignore("BUG-6: history tie order follows BTreeMap key order, not JSON text order")
     @Test
     fun bug12_historyTieOrderShouldFollowSortedMapKeys() {
         val raw = """{"z-key":{"campaignId":"dup","code":"Z","inviteUrl":"u","claimedAt":1},"a-key":{"campaignId":"dup","code":"A","inviteUrl":"u","claimedAt":1}}"""
@@ -1039,7 +1028,6 @@ class VouchersReviewTest {
         assertEquals(listOf("A", "Z"), readClaimedHistoryFromKv(raw).map { it.code })
     }
 
-    @Ignore("BUG-7: active payload shape omits campaign:null where upstream json! always includes campaign")
     @Test
     fun bug13_activePayloadShouldAlwaysCarryCampaignKey() {
         // vouchers.rs:324,338-343: campaign = data.get("campaign").cloned().unwrap_or(Value::Null)
@@ -1048,7 +1036,6 @@ class VouchersReviewTest {
         assertTrue(out["campaign"] is JsonNull)
     }
 
-    @Ignore("BUG-7: inactive payload must drop campaign like the upstream inactive branch")
     @Test
     fun bug14_inactivePayloadShouldNotCarryCampaign() {
         // vouchers.rs:316-323: inactive -> {active:false, history} only.
@@ -1056,7 +1043,6 @@ class VouchersReviewTest {
         assertFalse(out.containsKey("campaign"))
     }
 
-    @Ignore("BUG-8: Rust str::trim trims U+0085 and keeps U+001C..U+001F; Kotlin trim differs")
     @Test
     fun bug15_rustTrimSetParity() {
         // vouchers.rs:117 `rec.code.trim()`, 121/122 campaign_id.trim(), 189-192 existing.trim()
@@ -1068,7 +1054,6 @@ class VouchersReviewTest {
         assertEquals("Rust trim removes U+0085 before byte count", "GEN", normalizeVoucherClientId("abcdefg\u0085") { "GEN" })
     }
 
-    @Ignore("BUG-8: JS trim removes U+FEFF (BOM) but keeps U+001C..U+001F; Kotlin trim differs")
     @Test
     fun bug16_jsTrimSetParityInViewBuilder() {
         // checkin-voucher.ts:101 `(raw?.code || '').trim()`, 103 campaignId.trim(), 109-114 .trim()
