@@ -3,6 +3,7 @@ package com.agent2api.service.plugin
 import com.agent2api.core.GatewayJson
 import com.agent2api.core.UsageFields
 import com.agent2api.core.mergeUsage
+import com.agent2api.provider.AccountErrorSemantic
 import com.agent2api.provider.ChatRequest
 import com.agent2api.provider.ChatRequestPlan
 import com.agent2api.provider.ModelDescriptor
@@ -22,6 +23,7 @@ import com.agent2api.provider.UpstreamErrorClass
 import com.agent2api.provider.UpstreamException
 import com.agent2api.provider.ValidationResult
 import dev.agent2api.provider.wasm.PluginCallException
+import dev.agent2api.provider.wasm.ProviderHttpControlError
 import dev.agent2api.provider.wasm.WireError
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +41,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -107,17 +110,8 @@ class WasmProviderAdapter(
         return aggregator.response()
     }
 
-    override fun classifyError(status: Int, body: String, headers: Map<String, String>): UpstreamErrorClass = when {
-        status == 429 -> UpstreamErrorClass.QuotaLimited(status = 429, message = messageOf(body))
-        status == 401 || status == 403 -> UpstreamErrorClass.TokenExpired(status = status, message = messageOf(body))
-        else -> UpstreamErrorClass.Fatal(status = status, message = messageOf(body))
-    }
-
-    private fun messageOf(body: String): String? = runCatching {
-        val root = GatewayJson.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
-        val error = root["error"] as? JsonObject ?: root
-        (error["message"] as? JsonPrimitive)?.contentOrNull
-    }.getOrNull()
+    override fun classifyError(status: Int, body: String, headers: Map<String, String>): UpstreamErrorClass =
+        classifyWasmProviderError(status, body)
 
     // ── 一次插件调用的启动：等首帧/首字节或错误到达，再返回 ─────────────
 
@@ -179,7 +173,7 @@ class WasmProviderAdapter(
         if (timeout == null && !signal.isCompleted) {
             throw UpstreamException(504, "插件上游响应超时（120 秒）")
         }
-        signal.await()?.let { throw toUpstream(it) }
+        signal.await()?.let { throw toUpstream(it, ctx.nowMs) }
 
         val current = status.get()
         if (current >= 400) {
@@ -194,28 +188,8 @@ class WasmProviderAdapter(
         return Opened(buffered.toList(), queue)
     }
 
-    private fun toUpstream(error: Throwable): UpstreamException {
-        if (error is PluginCallException) {
-            val wire = error.error
-            val status = pluginErrorHttpStatus(wire)
-            return UpstreamException(
-                status = status,
-                body = GatewayJson.encodeToString(
-                    JsonObject.serializer(),
-                    buildJsonObject {
-                        putJsonObject("error") {
-                            put("message", wire.message)
-                            wire.code?.let { put("code", it) }
-                            wire.accountSemantic?.let { put("accountSemantic", it.wireName) }
-                        }
-                    },
-                ),
-                retryAfterSeconds = wire.resetAt?.let { reset ->
-                        ((reset - System.currentTimeMillis()).coerceAtLeast(0L) + 999) / 1000
-                },
-                accountSemantic = wire.accountSemantic,
-            )
-        }
+    private fun toUpstream(error: Throwable, nowMs: Long): UpstreamException {
+        if (error is PluginCallException) return pluginCallToUpstream(error.error, nowMs)
         return UpstreamException(502, error.message ?: error.javaClass.simpleName)
     }
 
@@ -239,6 +213,116 @@ class WasmProviderAdapter(
             )
         }
     }
+}
+
+private const val QUOTA_LIMIT_CODE = 6004L
+
+private data class WasmErrorFields(
+    val message: String? = null,
+    val code: String? = null,
+    val upstreamCode: Long? = null,
+    val resetAt: Long? = null,
+    val retryAfterSeconds: Long? = null,
+    val accountSemantic: AccountErrorSemantic? = null,
+)
+
+private fun wasmErrorFields(body: String): WasmErrorFields {
+    val root = runCatching { GatewayJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        ?: return WasmErrorFields()
+    val error = root["error"] as? JsonObject ?: root
+    fun text(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
+        (error[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+    }
+    fun number(vararg keys: String): Long? = keys.firstNotNullOfOrNull { key ->
+        (error[key] as? JsonPrimitive)?.longOrNull
+    }
+    return WasmErrorFields(
+        message = text("message"),
+        code = text("code"),
+        upstreamCode = number("upstreamCode", "upstream_code"),
+        resetAt = ProviderHttpControlError.sanitizeResetAt(number("resetAt", "reset_at")),
+        retryAfterSeconds = number("retryAfterSecs", "retry_after_secs", "retryAfter")
+            ?.takeIf { it in 0L..(Long.MAX_VALUE / 1000L) },
+        accountSemantic = text("accountSemantic", "account_semantic")?.let(AccountErrorSemantic::parse),
+    )
+}
+
+/**
+ * 分类 WASM 插件错误：保留 Android 既有 401/403 口径，同时识别结构化
+ * `upstream_code=6004` 与 `retry_after_secs`（与上游额度分类/重试响应接线）。
+ */
+internal fun classifyWasmProviderError(status: Int, body: String): UpstreamErrorClass {
+    val fields = wasmErrorFields(body)
+    val numericCode = fields.upstreamCode ?: fields.code?.toLongOrNull()
+    return when {
+        status == 429 || numericCode == QUOTA_LIMIT_CODE -> UpstreamErrorClass.QuotaLimited(
+            status = status,
+            resetAt = fields.resetAt,
+            retryAfterSeconds = fields.retryAfterSeconds,
+            message = fields.message,
+            upstreamCode = numericCode,
+        )
+        status == 401 || status == 403 -> UpstreamErrorClass.TokenExpired(status = status, message = fields.message)
+        else -> UpstreamErrorClass.Fatal(
+            status = status,
+            message = fields.message,
+            upstreamCode = fields.upstreamCode,
+        )
+    }
+}
+
+/**
+ * 把插件 `PluginCallException.error` 转成宿主可调度的上游异常。
+ *
+ * - `provider_http:` 控制错误：状态/业务码/重置时刻/作用域/语义/重试秒数只来自已解码的控制元数据，
+ *   不与 `WireError` 顶层同名字段混用（与上游 `control_error` 的完整替代语义一致）。
+ * - 控制负载畸形：按上游 `rpc_error` 的兜底给 502，不把原始 `provider_http:` 串泄露为业务码。
+ * - 普通插件错误：保持 Android 旧的 `pluginErrorHttpStatus` 兼容策略。
+ */
+internal fun pluginCallToUpstream(wire: WireError, nowMs: Long): UpstreamException {
+    val decoded = ProviderHttpControlError.decode(wire, nowMs)
+    val rawIsControl = wire.code?.startsWith(ProviderHttpControlError.PREFIX) == true
+    val status = when {
+        decoded != null -> decoded.status
+        rawIsControl -> 502
+        else -> pluginErrorHttpStatus(wire)
+    }
+    // 有效控制元数据是完整替代：与上游 control_error 一样，不再混入 WireError 顶层字段。
+    val code = when {
+        decoded != null -> decoded.code
+        rawIsControl -> null
+        else -> wire.code
+    }
+    val upstreamCode = decoded?.upstreamCode
+    val resetAt = decoded?.resetAt ?: if (rawIsControl) null else ProviderHttpControlError.sanitizeResetAt(wire.resetAt)
+    val credentialScope = decoded?.credentialScope
+    val accountSemantic = decoded?.accountSemantic ?: if (rawIsControl) null else wire.accountSemantic
+    val retryAfterSeconds = decoded?.retryAfterSeconds
+        ?: if (rawIsControl) null else resetAt?.let { ProviderHttpControlError.retryAfterSeconds(it, nowMs) }
+    val body = GatewayJson.encodeToString(
+        JsonObject.serializer(),
+        buildJsonObject {
+            putJsonObject("error") {
+                put("message", wire.message)
+                code?.let { put("code", it) }
+                upstreamCode?.let { put("upstream_code", it) }
+                resetAt?.let { put("reset_at", it) }
+                credentialScope?.let { put("credential_scope", it) }
+                accountSemantic?.let { put("account_semantic", it.wireName) }
+                retryAfterSeconds?.let { put("retry_after_secs", it) }
+            }
+        },
+    )
+    return UpstreamException(
+        status = status,
+        body = body,
+        retryAfterSeconds = retryAfterSeconds,
+        accountSemantic = accountSemantic,
+        resetAt = resetAt,
+        upstreamCode = upstreamCode,
+        credentialScope = credentialScope,
+        code = code,
+    )
 }
 
 /**
