@@ -38,9 +38,24 @@ data class GatewayApiKeyEntity(
     val keyPreview: String,
     /** null = 不限模型；JSON 数组字符串即白名单。 */
     val scopeModelsJson: String? = null,
+    val scopeProvidersJson: String? = null,
+    val scopeAccountsJson: String? = null,
+    val scopeRoutingGroupsJson: String? = null,
+    val providersMode: String = "allow",
+    val accountsMode: String = "allow",
+    val routingGroupsMode: String = "allow",
+    val modelsMode: String = "allow",
+    val maxConcurrent: Int? = null,
+    val usageLimitJson: String? = null,
     val enabled: Boolean = true,
     val expiresAt: Long? = null,
     val createdAt: Long,
+)
+
+/** 单把 Key 今日用量；用于 Key 列表的批量管理概览。 */
+data class KeyTodayUsage(
+    val tokens: Long = 0,
+    val requests: Long = 0,
 )
 
 @Entity(tableName = "provider_configs")
@@ -144,6 +159,9 @@ interface GatewayApiKeyDao {
     @Query("SELECT * FROM gateway_api_keys ORDER BY id ASC")
     suspend fun all(): List<GatewayApiKeyEntity>
 
+    @Query("SELECT * FROM gateway_api_keys WHERE id = :id")
+    suspend fun byId(id: Long): GatewayApiKeyEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(entity: GatewayApiKeyEntity): Long
 
@@ -189,6 +207,12 @@ interface RequestLogDao {
     @Query("SELECT * FROM request_logs ORDER BY tsMs DESC, id DESC LIMIT :limit")
     suspend fun recent(limit: Int): List<RequestLogEntity>
 
+    @Query(
+        "SELECT COALESCE(SUM(totalTokens), 0) AS tokens, COUNT(*) AS requests " +
+            "FROM request_logs WHERE apiKeyId = :apiKeyId AND tsMs >= :startMs AND tsMs < :endMs",
+    )
+    suspend fun todayUsage(apiKeyId: Long, startMs: Long, endMs: Long): KeyTodayUsage
+
     @Query("DELETE FROM request_logs WHERE tsMs < :beforeMs")
     suspend fun deleteBefore(beforeMs: Long): Int
 
@@ -230,7 +254,7 @@ interface SettingDao {
         RequestDailyEntity::class,
         SettingEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -248,7 +272,7 @@ abstract class AppDatabase : RoomDatabase() {
             context.applicationContext,
             AppDatabase::class.java,
             FILE_NAME,
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
 
         /** 1→2：请求日志补记录网关 Key，便于按 Key 出报表。 */
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -265,6 +289,22 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE request_logs ADD COLUMN cacheCreationTokens INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE request_daily ADD COLUMN cacheReadTokens INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE request_daily ADD COLUMN cacheCreationTokens INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /** 3→4：Key 批量管理所需的四维作用域、并发与用量上限。 */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN scopeProvidersJson TEXT")
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN scopeAccountsJson TEXT")
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN scopeRoutingGroupsJson TEXT")
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN providersMode TEXT NOT NULL DEFAULT 'allow'")
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN accountsMode TEXT NOT NULL DEFAULT 'allow'")
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN routingGroupsMode TEXT NOT NULL DEFAULT 'allow'")
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN modelsMode TEXT NOT NULL DEFAULT 'allow'")
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN maxConcurrent INTEGER")
+                db.execSQL("ALTER TABLE gateway_api_keys ADD COLUMN usageLimitJson TEXT")
+                db.execSQL("UPDATE gateway_api_keys SET modelsMode = 'deny' WHERE scopeModelsJson = '[]'")
             }
         }
     }
