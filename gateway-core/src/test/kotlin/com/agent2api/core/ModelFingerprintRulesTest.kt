@@ -36,7 +36,9 @@ class ModelFingerprintRulesTest {
         // 0 / out-of-range are dropped by the parser; leading zeros still decode.
         assertEquals(listOf(42), ModelFingerprintRules.parseNumbers("0 356 1000 0042"))
         assertEquals(2, ModelFingerprintRules.rawOutOfRangeCount("-5 400 ok 7"))
-        assertEquals(listOf(2, 3), ModelFingerprintRules.parseNumbers("-1 2 3"))
+        // Upstream parse_numbers scans digit runs and ignores the surrounding sign
+        // (negatives are only counted by raw_out_of_range_count), so "-1 2 3" -> [1, 2, 3].
+        assertEquals(listOf(1, 2, 3), ModelFingerprintRules.parseNumbers("-1 2 3"))
         assertEquals(listOf(2, 3), ModelFingerprintRules.requestedNumbers(listOf(2, 3, 4), 2))
         assertEquals(listOf(2, 3), ModelFingerprintRules.requestedNumbers(listOf(2, 3), 5))
     }
@@ -351,6 +353,11 @@ class ModelFingerprintRulesTest {
             put("n", JsonPrimitive(n))
             cursor[0] += n
         }
+        // Preprocessing blocks are objects with mean/scale windows over the f32 blob.
+        fun block(n: Int): JsonObject = buildJsonObject {
+            put("mean", ref(n))
+            put("scale", ref(n))
+        }
         var ldaBiasOffset = -1
         val modelIds = JsonArray(listOf(JsonPrimitive("model-alpha"), JsonPrimitive("model-beta")))
         val header = buildJsonObject {
@@ -358,19 +365,22 @@ class ModelFingerprintRulesTest {
             put("bank_built_at", "2026-12-01T00:00:00Z")
             put("base_sha256", "base-sha")
             put("source_reference_sha256", "reference-sha")
+            // Upstream store.rs reads calibration_sha256 from the DETECTOR top-level,
+            // not from inside the calibration object.
+            put("calibration_sha256", "calibration-sha")
             put("model_ids", modelIds)
             // Allocated first, so response_counts live at floats[0..1].
             put("response_counts", ref(responseCounts.size))
             put("ranker", buildJsonObject {
                 put("references", JsonArray(listOf(JsonArray(listOf(ref(429))), JsonArray(listOf(ref(429))))))
                 put("positional", buildJsonObject {
-                    put("params", JsonArray(listOf(ref(355), ref(74), ref(102), ref(220))))
+                    put("params", JsonArray(listOf(block(355), block(74), block(102), block(220))))
                     put("weights", JsonArray(listOf(ref(751), ref(751))))
                     put("bias", ref(2))
                 })
                 put("blend", buildJsonObject { put("frequency", 0.5); put("positional", 0.5) })
-                put("head_params", JsonArray(listOf(ref(355), ref(74))))
-                put("full_params", JsonArray(listOf(ref(355), ref(74))))
+                put("head_params", JsonArray(listOf(block(355), block(74))))
+                put("full_params", JsonArray(listOf(block(355), block(74))))
                 put("lda_weights", JsonArray(listOf(ref(429), ref(429))))
                 val biasOff = cursor[0]
                 ldaBiasOffset = biasOff
@@ -404,7 +414,6 @@ class ModelFingerprintRulesTest {
                     put("reference_sha256", "reference-sha")
                     put("model_ids", modelIds)
                 })
-                put("calibration_sha256", "calibration-sha")
             })
         }
         val floats = MutableList(cursor[0]) { 1.0f }
