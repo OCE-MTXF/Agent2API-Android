@@ -262,13 +262,13 @@ class DeclarativeCredentialsTest {
                 ""","extra":1}""",
         )
         val jsonFileExtra = declarationText(
-            sourceText(storageJson = jsonFileStorageText().trimEnd('}') + ""","extra":1}}"""),
+            sourceText(storageJson = jsonFileStorageText().removeSuffix("}") + ""","extra":1}"""),
         )
         val sqliteExtra = declarationText(
-            sourceText(id = "a", storageJson = sqliteStorageText().trimEnd('}') + ""","extra":1}}"""),
+            sourceText(id = "a", storageJson = sqliteStorageText().removeSuffix("}") + ""","extra":1}"""),
         )
         val keyringExtra = declarationText(
-            sourceText(id = "a", storageJson = keyringStorageText().trimEnd('}') + ""","extra":1}}"""),
+            sourceText(id = "a", storageJson = keyringStorageText().removeSuffix("}") + ""","extra":1}"""),
         )
         val locationExtra = declarationText(
             sourceText(
