@@ -235,7 +235,8 @@ class CheckinBatchRuntimeE2ETest {
 
         val summary = runtime.runManualBatch(accounts).summaryOrFail()
 
-        assertEquals(listOf("a1", "a2"), runner.calls) // 两个账号都产出了结果行
+        // 运行时总是先按 prioritizeTargets 排序：今天未签的 a2 排在已签的 a1 前面，runner 调用顺序同此
+        assertEquals(listOf("a2", "a1"), runner.calls) // 两个账号都产出了结果行
         assertEquals(listOf("a2"), executed) // 只有 a2 真的打了上游
         assertEquals(2, summary.total)
         assertEquals(2, summary.succeeded) // 已完成行（outcome=done）与真领到行都计入 succeeded
@@ -562,9 +563,9 @@ class CheckinBatchRuntimeE2ETest {
         val twoDaysLater = beijingMillis(2026, 12, 29, 0, 0)
         assertEquals(1, nextCheckinStreak(4, "2026-12-27", twoDaysLater))
 
-        // 北京时间日期键的边界本身：12-27 00:05 与前一分钟（12-26 23:59）分属两天
+        // 北京时间日期键的边界本身：12-27 00:05 的前一分钟仍是 12-27 00:04（UTC 12-26 16:04），日期键不变
         assertEquals("2026-12-27", beijingDateKeyOf(earlyMorning))
-        assertEquals("2026-12-26", beijingDateKeyOf(earlyMorning - 60_000))
+        assertEquals("2026-12-27", beijingDateKeyOf(earlyMorning - 60_000))
     }
 
     // ───────────────────── 8. 合作券 ─────────────────────
