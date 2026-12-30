@@ -59,8 +59,11 @@ class WasmProtocolConvertersTest {
         assertEquals("claude-x", out["model"]!!.jsonPrimitive.content)
         assertEquals("sys", out["system"]!!.jsonPrimitive.content)
         assertEquals(1, (out["messages"] as JsonArray).size)
-        assertEquals("hi", (out["messages"] as JsonArray)[0].jsonObject["content"]!!.jsonPrimitive.content)
-        assertEquals(4096, out["max_tokens"]!!.jsonPrimitive.content.toInt())
+        val message = (out["messages"] as JsonArray)[0].jsonObject
+        val blocks = message["content"] as JsonArray
+        assertEquals("text", blocks[0].jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("hi", blocks[0].jsonObject["text"]!!.jsonPrimitive.content)
+        assertEquals(8192, out["max_tokens"]!!.jsonPrimitive.content.toInt())
         assertTrue(out["stream"]!!.jsonPrimitive.content.toBoolean())
     }
 
@@ -74,7 +77,8 @@ class WasmProtocolConvertersTest {
         ) as JsonObject
         assertEquals("claude-sonnet-4-5", out["model"]!!.jsonPrimitive.content)
         val message = (out["messages"] as JsonArray)[0].jsonObject
-        assertEquals(largeText, message["content"]!!.jsonPrimitive.content)
+        val blocks = message["content"] as JsonArray
+        assertEquals(largeText, blocks[0].jsonObject["text"]!!.jsonPrimitive.content)
     }
 
     @Test
